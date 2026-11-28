@@ -1,0 +1,32 @@
+#pragma once
+
+#include <cstddef>
+#include <memory>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+namespace mxr {
+
+struct AudioClipData {
+    double sampleRate = 48000.0;
+    int channels = 2;
+    std::vector<float> samples;
+
+    std::size_t frameCount() const {
+        return channels > 0 ? samples.size() / static_cast<std::size_t>(channels) : 0;
+    }
+};
+
+class AssetLibrary {
+public:
+    std::shared_ptr<const AudioClipData> get(const std::string& key) const;
+    bool loadFile(const std::string& path, double targetSampleRate);
+    std::string createTone(double seconds, double frequency, double sampleRate);
+    double durationSeconds(const std::string& key) const;
+
+private:
+    std::unordered_map<std::string, std::shared_ptr<const AudioClipData>> assets_;
+};
+
+} // namespace mxr

@@ -1,0 +1,58 @@
+#pragma once
+
+#include <atomic>
+#include <cstdint>
+#include <string>
+#include <vector>
+
+#include "core/ParameterStore.h"
+#include "core/Track.h"
+
+namespace mxr {
+
+struct Transport {
+    std::atomic<bool> playing{false};
+    std::atomic<double> positionBeats{0.0};
+    std::atomic<double> tempo{120.0};
+    bool metronome = false;
+};
+
+class Project {
+public:
+    Project();
+
+    ParameterStore& params() { return params_; }
+    const ParameterStore& params() const { return params_; }
+
+    Transport& transport() { return transport_; }
+    const Transport& transport() const { return transport_; }
+
+    std::vector<Track>& tracks() { return tracks_; }
+    const std::vector<Track>& tracks() const { return tracks_; }
+
+    Track* findTrack(TrackId id);
+    const Track* findTrack(TrackId id) const;
+
+    Clip* findClip(TrackId trackId, ClipId clipId);
+    const Clip* findClip(TrackId trackId, ClipId clipId) const;
+
+    TrackId addTrack(std::string name);
+    bool removeTrack(TrackId id);
+
+    bool addClip(TrackId trackId, const Clip& clip);
+    bool removeClip(TrackId trackId, ClipId clipId);
+
+    std::uint64_t allocId() { return nextId_++; }
+
+    std::uint64_t revision() const { return revision_; }
+    void markChanged() { ++revision_; }
+
+private:
+    ParameterStore params_;
+    Transport transport_;
+    std::vector<Track> tracks_;
+    std::uint64_t nextId_ = 1;
+    std::uint64_t revision_ = 1;
+};
+
+} // namespace mxr

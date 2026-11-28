@@ -1,0 +1,248 @@
+#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
+#include "doctest/doctest.h"
+
+#include <cmath>
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "core/Project.h"
+#include "core/UndoStack.h"
+#include "core/commands/AddClipCommand.h"
+#include "core/commands/MoveClipCommand.h"
+#include "core/commands/RemoveClipCommand.h"
+#include "core/commands/SetParamCommand.h"
+#include "engine/AudioAsset.h"
+
+using namespace mxr;
+
+TEST_CASE("parameter store creates, clamps and looks up") {
+    ParameterStore store;
+    const ParamId id = store.create("Gain", ParamType::Float, {0.0f, 1.0f}, 2.0f);
+
+    CHECK(id == 1);
+    CHECK(store.value(id) == doctest::Approx(1.0f));
+    CHECK(store.size() == 1);
+
+    store.setValue(id, -5.0f);
+    CHECK(store.value(id) == doctest::Approx(0.0f));
+    store.setValue(id, 0.25f);
+    CHECK(store.value(id) == doctest::Approx(0.25f));
+
+    CHECK(store.find(kInvalidParamId) == nullptr);
+    CHECK(store.find(999) == nullptr);
+}
+
+TEST_CASE("undo and redo restore parameter values") {
+    Project project;
+    const ParamId id = project.params().create("Gain", ParamType::Float, {0.0f, 1.0f}, 0.5f);
+
+    UndoStack undo(project);
+    CHECK_FALSE(undo.canUndo());
+    CHECK_FALSE(undo.canRedo());
+
+    undo.perform(std::make_unique<SetParamCommand>(id, 0.25f));
+    CHECK(project.params().value(id) == doctest::Approx(0.25f));
+    CHECK(undo.canUndo());
+
+    undo.undo();
+    CHECK(project.params().value(id) == doctest::Approx(0.5f));
+    CHECK(undo.canRedo());
+
+    undo.redo();
+    CHECK(project.params().value(id) == doctest::Approx(0.25f));
+}
+
+TEST_CASE("new action clears the redo stack") {
+    Project project;
+    const ParamId id = project.params().create("Gain", ParamType::Float, {0.0f, 1.0f}, 0.5f);
+
+    UndoStack undo(project);
+    undo.perform(std::make_unique<SetParamCommand>(id, 0.25f));
+    undo.undo();
+    CHECK(undo.canRedo());
+
+    undo.perform(std::make_unique<SetParamCommand>(id, 0.1f));
+    CHECK_FALSE(undo.canRedo());
+    CHECK(project.params().value(id) == doctest::Approx(0.1f));
+}
+
+TEST_CASE("undo stack respects its limit") {
+    Project project;
+    const ParamId id = project.params().create("Gain", ParamType::Float, {0.0f, 1.0f}, 0.0f);
+
+    UndoStack undo(project, 2);
+    undo.perform(std::make_unique<SetParamCommand>(id, 0.1f));
+    undo.perform(std::make_unique<SetParamCommand>(id, 0.2f));
+    undo.perform(std::make_unique<SetParamCommand>(id, 0.3f));
+
+    CHECK(undo.undoDepth() == 2);
+}
+
+TEST_CASE("a new project starts with one track") {
+    Project project;
+    REQUIRE(project.tracks().size() == 1);
+    CHECK(project.tracks().front().id != 0);
+}
+
+TEST_CASE("adding a clip is undoable and keeps its id across redo") {
+    Project project;
+    const TrackId trackId = project.tracks().front().id;
+
+    UndoStack undo(project);
+    Clip clip;
+    clip.name = "Audio";
+    clip.startBeats = 2.0;
+    auto command = std::make_unique<AddClipCommand>(trackId, clip);
+    AddClipCommand* raw = command.get();
+    undo.perform(std::move(command));
+
+    REQUIRE(project.findTrack(trackId)->clips.size() == 1);
+    const ClipId clipId = raw->clipId();
+    CHECK(project.findClip(trackId, clipId) != nullptr);
+    CHECK(project.findClip(trackId, clipId)->startBeats == doctest::Approx(2.0));
+
+    undo.undo();
+    CHECK(project.findTrack(trackId)->clips.empty());
+
+    undo.redo();
+    REQUIRE(project.findTrack(trackId)->clips.size() == 1);
+    CHECK(project.findClip(trackId, clipId) != nullptr);
+}
+
+TEST_CASE("moving a clip is undoable") {
+    Project project;
+    const TrackId trackId = project.tracks().front().id;
+
+    UndoStack undo(project);
+    Clip clip;
+    clip.startBeats = 1.0;
+    undo.perform(std::make_unique<AddClipCommand>(trackId, clip));
+    const ClipId clipId = project.findTrack(trackId)->clips.front().id;
+
+    undo.perform(std::make_unique<MoveClipCommand>(trackId, clipId, 8.0));
+    CHECK(project.findClip(trackId, clipId)->startBeats == doctest::Approx(8.0));
+
+    undo.undo();
+    CHECK(project.findClip(trackId, clipId)->startBeats == doctest::Approx(1.0));
+
+    undo.redo();
+    CHECK(project.findClip(trackId, clipId)->startBeats == doctest::Approx(8.0));
+}
+
+TEST_CASE("removing a clip is undoable") {
+    Project project;
+    const TrackId trackId = project.tracks().front().id;
+
+    UndoStack undo(project);
+    Clip clip;
+    clip.name = "Audio";
+    clip.startBeats = 3.0;
+    undo.perform(std::make_unique<AddClipCommand>(trackId, clip));
+    const ClipId clipId = project.findTrack(trackId)->clips.front().id;
+
+    undo.perform(std::make_unique<RemoveClipCommand>(trackId, clipId));
+    CHECK(project.findClip(trackId, clipId) == nullptr);
+
+    undo.undo();
+    REQUIRE(project.findClip(trackId, clipId) != nullptr);
+    CHECK(project.findClip(trackId, clipId)->startBeats == doctest::Approx(3.0));
+    CHECK(project.findClip(trackId, clipId)->name == "Audio");
+}
+
+TEST_CASE("structural changes bump the project revision") {
+    Project project;
+    const TrackId trackId = project.tracks().front().id;
+    const std::uint64_t before = project.revision();
+
+    Clip clip;
+    project.addClip(trackId, clip);
+    CHECK(project.revision() > before);
+}
+
+TEST_CASE("tone assets are cached and sized correctly") {
+    AssetLibrary library;
+
+    const std::string key = library.createTone(2.0, 440.0, 48000.0);
+    CHECK(key == "tone:2.00:440.0");
+    CHECK(library.createTone(2.0, 440.0, 48000.0) == key);
+
+    auto data = library.get(key);
+    REQUIRE(data != nullptr);
+    CHECK(data->channels == 2);
+    CHECK(data->frameCount() == 96000);
+    CHECK(library.durationSeconds(key) == doctest::Approx(2.0));
+}
+
+TEST_CASE("loading a missing file fails cleanly") {
+    AssetLibrary library;
+    CHECK_FALSE(library.loadFile("/definitely/not/here.wav", 48000.0));
+    CHECK(library.get("/definitely/not/here.wav") == nullptr);
+}
+
+TEST_CASE("clips carry their asset source through commands") {
+    Project project;
+    const TrackId trackId = project.tracks().front().id;
+
+    UndoStack undo(project);
+    Clip clip;
+    clip.source = "tone:1.00:220.0";
+    undo.perform(std::make_unique<AddClipCommand>(trackId, clip));
+
+    REQUIRE(project.tracks().front().clips.size() == 1);
+    CHECK(project.tracks().front().clips.front().source == "tone:1.00:220.0");
+
+    undo.undo();
+    undo.redo();
+    REQUIRE(project.tracks().front().clips.size() == 1);
+    CHECK(project.tracks().front().clips.front().source == "tone:1.00:220.0");
+}
+
+namespace {
+
+void writeWav(const std::string& path, int sampleRate, int numSamples) {
+    std::vector<std::int16_t> pcm(static_cast<std::size_t>(numSamples));
+    for (int i = 0; i < numSamples; ++i) {
+        pcm[i] = static_cast<std::int16_t>(10000.0 * std::sin(2.0 * 3.14159265 * 440.0 * i / sampleRate));
+    }
+
+    std::ofstream file(path, std::ios::binary);
+    const auto w32 = [&](std::uint32_t v) { file.write(reinterpret_cast<const char*>(&v), 4); };
+    const auto w16 = [&](std::uint16_t v) { file.write(reinterpret_cast<const char*>(&v), 2); };
+
+    const std::uint32_t dataSize = static_cast<std::uint32_t>(numSamples) * 2;
+    file.write("RIFF", 4);
+    w32(36 + dataSize);
+    file.write("WAVE", 4);
+    file.write("fmt ", 4);
+    w32(16);
+    w16(1);
+    w16(1);
+    w32(static_cast<std::uint32_t>(sampleRate));
+    w32(static_cast<std::uint32_t>(sampleRate) * 2);
+    w16(2);
+    w16(16);
+    file.write("data", 4);
+    w32(dataSize);
+    file.write(reinterpret_cast<const char*>(pcm.data()), dataSize);
+}
+
+} // namespace
+
+TEST_CASE("decoding a wav file yields samples") {
+    const std::filesystem::path path = std::filesystem::temp_directory_path() / "mxr_test_tone.wav";
+    writeWav(path.string(), 44100, 100);
+
+    AssetLibrary library;
+    REQUIRE(library.loadFile(path.string(), 44100.0));
+
+    auto data = library.get(path.string());
+    REQUIRE(data != nullptr);
+    CHECK(data->channels == 2);
+    CHECK(data->frameCount() == 100);
+
+    std::filesystem::remove(path);
+}

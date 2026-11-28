@@ -1,0 +1,28 @@
+<rml>
+<head>
+	<title>mxr</title>
+	<link type="text/rcss" href="main.rcss"/>
+</head>
+<body data-model="ui">
+	<div id="topbar">
+		<button class="primary" data-event-click="toggle_play">{{play_label}}</button>
+		<span class="pos">{{position_text}}</span>
+		<span class="muted">{{sample_rate}} Hz</span>
+		<label class="tempo-label">Tempo</label>
+		<input class="range" type="range" min="20" max="300" data-value="tempo"/>
+		<span class="muted">{{tempo}} BPM</span>
+		<input class="path" type="text" data-value="file_path"/>
+		<button data-event-click="load_file">Load</button>
+		<button data-event-click="add_tone">Tone</button>
+		<button data-event-click="remove_clip">Remove</button>
+		<button data-event-click="undo">Undo</button>
+		<button data-event-click="redo">Redo</button>
+		<span class="muted">undo {{undo_depth}} / redo {{redo_depth}}</span>
+	</div>
+	<div id="timeline">
+		<div id="ruler"></div>
+		<div id="lanes"></div>
+		<div id="playhead"></div>
+	</div>
+</body>
+</rml>

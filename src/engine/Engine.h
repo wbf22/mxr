@@ -1,0 +1,72 @@
+#pragma once
+
+#include <atomic>
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "engine/AudioAsset.h"
+
+struct ma_device;
+
+namespace mxr {
+
+class Project;
+
+struct RenderClip {
+    std::shared_ptr<const AudioClipData> data;
+    double startBeats = 0.0;
+    double lengthBeats = 0.0;
+    float gain = 1.0f;
+};
+
+struct RenderTrack {
+    std::vector<RenderClip> clips;
+    float gain = 1.0f;
+};
+
+struct RenderPlan {
+    std::vector<RenderTrack> tracks;
+};
+
+class Engine {
+public:
+    explicit Engine(Project& project);
+    ~Engine();
+
+    Engine(const Engine&) = delete;
+    Engine& operator=(const Engine&) = delete;
+
+    bool start();
+    void stop();
+
+    double sampleRate() const { return sampleRate_; }
+    bool isRunning() const { return running_; }
+
+    bool loadFileAsset(const std::string& path);
+    std::string createToneAsset(double seconds, double frequency);
+    double assetDurationSeconds(const std::string& key) const;
+
+    void rebuildPlan(const Project& project);
+
+private:
+    static void dataCallback(ma_device* device, void* output, const void* input,
+                             std::uint32_t frameCount);
+
+    void render(float* interleaved, int channels, int frames);
+    void collectGarbage(std::uint64_t generation);
+
+    Project& project_;
+    AssetLibrary assets_;
+    ma_device* device_ = nullptr;
+    double sampleRate_ = 48000.0;
+    bool running_ = false;
+
+    std::atomic<const RenderPlan*> plan_{nullptr};
+    std::vector<std::pair<const RenderPlan*, std::uint64_t>> retired_;
+    std::atomic<std::uint64_t> audioBlocks_{0};
+};
+
+} // namespace mxr

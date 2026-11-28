@@ -1,0 +1,103 @@
+cmake_minimum_required(VERSION 3.24)
+
+# Dependencies pulled via FetchContent (doctest/glfw) still declare
+# compatibility with CMake < 3.5, which CMake 4 rejects. Allow them.
+set(CMAKE_POLICY_VERSION_MINIMUM 3.5 CACHE STRING "" FORCE)
+
+project(mxr LANGUAGES C CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+  set(CMAKE_BUILD_TYPE Debug CACHE STRING "Build type" FORCE)
+endif()
+
+option(MXR_BUILD_UI "Build the RmlUi/GLFW application" ON)
+option(MXR_BUILD_TESTS "Build the test suite" ON)
+
+include(FetchContent)
+set(FETCHCONTENT_QUIET OFF)
+
+find_package(Threads REQUIRED)
+
+add_library(mxr_core
+  src/core/ParameterStore.cpp
+  src/core/UndoStack.cpp
+  src/core/Project.cpp
+  src/engine/AudioAsset.cpp
+  src/engine/Engine.cpp
+)
+target_include_directories(mxr_core PUBLIC src third_party)
+target_link_libraries(mxr_core PUBLIC Threads::Threads ${CMAKE_DL_LIBS})
+if(UNIX)
+  target_link_libraries(mxr_core PUBLIC m)
+endif()
+
+if(MXR_BUILD_TESTS)
+  enable_testing()
+
+  FetchContent_Declare(
+    doctest
+    URL https://github.com/doctest/doctest/archive/refs/tags/v2.4.11.tar.gz
+  )
+  FetchContent_MakeAvailable(doctest)
+
+  add_subdirectory(tests)
+endif()
+
+if(MXR_BUILD_UI)
+  set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+
+  set(GLFW_BUILD_DOCS OFF CACHE BOOL "" FORCE)
+  set(GLFW_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+  set(GLFW_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+  set(GLFW_INSTALL OFF CACHE BOOL "" FORCE)
+  set(GLFW_BUILD_WAYLAND OFF CACHE BOOL "" FORCE)
+  set(GLFW_BUILD_X11 ON CACHE BOOL "" FORCE)
+
+  FetchContent_Declare(
+    glfw
+    URL https://github.com/glfw/glfw/archive/refs/tags/3.4.tar.gz
+  )
+  FetchContent_MakeAvailable(glfw)
+
+  find_package(Freetype QUIET)
+  if(NOT TARGET Freetype::Freetype)
+    set(FT_DISABLE_HARFBUZZ ON CACHE BOOL "" FORCE)
+    set(FT_DISABLE_BROTLI ON CACHE BOOL "" FORCE)
+    FetchContent_Declare(
+      freetype
+      URL https://github.com/freetype/freetype/archive/refs/tags/VER-2-13-3.tar.gz
+    )
+    FetchContent_MakeAvailable(freetype)
+  endif()
+
+  if(TARGET freetype-interface AND NOT TARGET Freetype::Freetype)
+    add_library(Freetype::Freetype ALIAS freetype-interface)
+  endif()
+
+  set(RMLUI_SAMPLES OFF CACHE BOOL "" FORCE)
+  set(RMLUI_FONT_ENGINE "freetype" CACHE STRING "" FORCE)
+  set(RMLUI_PRECOMPILED_HEADERS OFF CACHE BOOL "" FORCE)
+  FetchContent_Declare(
+    RmlUi
+    URL https://github.com/mikke89/RmlUi/archive/refs/tags/6.3.tar.gz
+  )
+  FetchContent_MakeAvailable(RmlUi)
+
+  add_executable(mxr
+    src/main.cpp
+    src/ui/App.cpp
+    ${rmlui_SOURCE_DIR}/Backends/RmlUi_Platform_GLFW.cpp
+    ${rmlui_SOURCE_DIR}/Backends/RmlUi_Renderer_GL3.cpp
+    ${rmlui_SOURCE_DIR}/Backends/RmlUi_Backend_GLFW_GL3.cpp
+  )
+  target_include_directories(mxr PRIVATE ${rmlui_SOURCE_DIR}/Backends)
+  target_compile_definitions(mxr PRIVATE
+    MXR_ASSET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/src/ui/assets"
+    MXR_FONT_DIR="${rmlui_SOURCE_DIR}/Samples/assets"
+  )
+  target_link_libraries(mxr PRIVATE mxr_core RmlUi::RmlUi glfw ${CMAKE_DL_LIBS})
+endif()
