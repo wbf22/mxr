@@ -75,9 +75,20 @@ button.primary:hover {
 	background: #14161e;
 }
 
+#ruler-row {
+	display: flex;
+}
+
+.row-gutter {
+	width: 170px;
+	height: 28px;
+	background: #191b24;
+	border-bottom: 1px #2a2d3a;
+}
+
 #ruler {
 	position: relative;
-	width: 100%;
+	flex: 1;
 	height: 28px;
 	background: #191b24;
 	border-bottom: 1px #2a2d3a;
@@ -103,16 +114,58 @@ button.primary:hover {
 	color: #8b90a6;
 }
 
-#lanes {
+.track-row {
+	display: flex;
+}
+
+.track-header {
+	width: 170px;
+	background: #1b1d27;
+	border-bottom: 1px #23262f;
+}
+
+.track-name {
+	font-size: 13px;
+	color: #cdd2e6;
+	padding: 8px 10px 6px 10px;
+}
+
+.fader {
 	position: relative;
-	width: 100%;
+	width: 140px;
+	height: 14px;
+	margin-left: 10px;
+	background: #2a2d3a;
+	border: 1px #3a3f52;
+}
+
+.fader-fill {
+	position: absolute;
+	top: 0;
+	left: 0;
+	height: 14px;
+	width: 50%;
+	background: #4a68c8;
+}
+
+.fader:hover {
+	border: 1px #5773e0;
 }
 
 .lane {
 	position: relative;
+	flex: 1;
 	height: 64px;
 	background: #161821;
 	border-bottom: 1px #23262f;
+}
+
+.lane.drop {
+	background: #1e2740;
+}
+
+#track-rows.new-track {
+	border-bottom: 2px #3a5bd0;
 }
 
 .clip {

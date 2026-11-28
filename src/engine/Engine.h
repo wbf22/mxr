@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "engine/AudioAsset.h"
+#include "core/Track.h"
 
 struct ma_device;
 
@@ -23,12 +24,13 @@ struct RenderClip {
 };
 
 struct RenderTrack {
+    TrackId id = 0;
     std::vector<RenderClip> clips;
-    float gain = 1.0f;
+    mutable std::atomic<float> gain{1.0f};
 };
 
 struct RenderPlan {
-    std::vector<RenderTrack> tracks;
+    std::vector<std::unique_ptr<RenderTrack>> tracks;
 };
 
 class Engine {
@@ -50,6 +52,8 @@ public:
     double assetDurationSeconds(const std::string& key) const;
 
     void rebuildPlan(const Project& project);
+    void setTrackGain(TrackId id, float gain);
+    void syncTrackGains(const Project& project);
 
 private:
     static void dataCallback(ma_device* device, void* output, const void* input,

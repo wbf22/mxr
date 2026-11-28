@@ -82,8 +82,9 @@ void Engine::render(float* interleaved, int channels, int frames) {
 
     const RenderPlan* plan = plan_.load(std::memory_order_acquire);
     if (plan) {
-        for (const RenderTrack& track : plan->tracks) {
-            for (const RenderClip& clip : track.clips) {
+        for (const auto& track : plan->tracks) {
+            const float trackGain = track->gain.load(std::memory_order_relaxed);
+            for (const RenderClip& clip : track->clips) {
                 if (!clip.data) continue;
 
                 const double clipStart = clip.startBeats * framesPerBeat;
@@ -97,7 +98,7 @@ void Engine::render(float* interleaved, int channels, int frames) {
 
                 const std::size_t assetFrames = clip.data->frameCount();
                 const int assetChannels = clip.data->channels;
-                const float gain = clip.gain * track.gain;
+                const float gain = clip.gain * trackGain;
 
                 for (long long i = firstSample; i < lastSample; ++i) {
                     const long long assetFrame = static_cast<long long>(
@@ -136,8 +137,11 @@ void Engine::rebuildPlan(const Project& project) {
     next->tracks.reserve(project.tracks().size());
 
     for (const Track& track : project.tracks()) {
-        RenderTrack renderTrack;
-        renderTrack.clips.reserve(track.clips.size());
+        auto renderTrack = std::make_unique<RenderTrack>();
+        renderTrack->id = track.id;
+        renderTrack->gain.store(project.params().value(track.volumeParam),
+                                std::memory_order_relaxed);
+        renderTrack->clips.reserve(track.clips.size());
 
         for (const Clip& clip : track.clips) {
             auto data = assets_.get(clip.source);
@@ -148,7 +152,7 @@ void Engine::rebuildPlan(const Project& project) {
             renderClip.startBeats = clip.startBeats;
             renderClip.lengthBeats = clip.lengthBeats;
             renderClip.gain = 1.0f;
-            renderTrack.clips.push_back(std::move(renderClip));
+            renderTrack->clips.push_back(std::move(renderClip));
         }
 
         next->tracks.push_back(std::move(renderTrack));
@@ -160,6 +164,23 @@ void Engine::rebuildPlan(const Project& project) {
         retired_.emplace_back(old, generation);
     }
     collectGarbage(generation);
+}
+
+void Engine::setTrackGain(TrackId id, float gain) {
+    const RenderPlan* plan = plan_.load(std::memory_order_acquire);
+    if (!plan) return;
+    for (const auto& track : plan->tracks) {
+        if (track->id == id) {
+            track->gain.store(gain, std::memory_order_relaxed);
+            return;
+        }
+    }
+}
+
+void Engine::syncTrackGains(const Project& project) {
+    for (const Track& track : project.tracks()) {
+        setTrackGain(track.id, project.params().value(track.volumeParam));
+    }
 }
 
 void Engine::collectGarbage(std::uint64_t generation) {

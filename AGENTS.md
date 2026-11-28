@@ -122,8 +122,9 @@ cmake -S . -B build -DMXR_BUILD_UI=OFF -DMXR_BUILD_TESTS=OFF
 2. Transport: play/pause/stop, tempo, position, metronome + timeline UI.
    *(in progress: play/pause, seek, tempo, position advancing, ruler + playhead)*
 3. Audio tracks and clip playback.
-   *(in progress: clip model, add/move/remove via commands; decoded-buffer
-   playback in the engine; insert chains still pending)*
+   *(in progress: clip model + commands; decoded-buffer playback; track
+   headers with a per-track volume `Param`; add-track and drag-to-new-track;
+   insert chains / fader-pan still pending)*
 4. Automation lanes for parameters.
 5. MIDI recording, piano roll, quantization.
 6. Audio recording and editing (cut, fades, move, copy, duplicate).

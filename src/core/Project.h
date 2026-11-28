@@ -36,11 +36,16 @@ public:
     Clip* findClip(TrackId trackId, ClipId clipId);
     const Clip* findClip(TrackId trackId, ClipId clipId) const;
 
+    Clip* findClipAnywhere(ClipId clipId, TrackId* outTrackId = nullptr);
+    const Clip* findClipAnywhere(ClipId clipId, TrackId* outTrackId = nullptr) const;
+
     TrackId addTrack(std::string name);
+    Track* insertTrack(TrackId id, std::string name);
     bool removeTrack(TrackId id);
 
     bool addClip(TrackId trackId, const Clip& clip);
     bool removeClip(TrackId trackId, ClipId clipId);
+    bool moveClip(ClipId clipId, TrackId targetTrackId, double startBeats);
 
     std::uint64_t allocId() { return nextId_++; }
 

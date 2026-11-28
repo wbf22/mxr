@@ -1,6 +1,8 @@
 #pragma once
 
 #include <cstdint>
+#include <string>
+#include <vector>
 
 #include <RmlUi/Core.h>
 
@@ -35,12 +37,13 @@ public:
     void ProcessEvent(Rml::Event& event) override;
 
 private:
-    enum class DragMode { None, Seek, Clip };
+    enum class DragMode { None, Seek, Clip, Fader };
 
     bool init();
     void shutdown();
     void frame();
     void syncModel();
+    void syncTrackHeaders();
 
     void buildRulerTicks();
     void rebuildTimeline();
@@ -48,27 +51,32 @@ private:
 
     void beginSeek(float mouse_x);
     void beginClipDrag(Rml::Element* element, float mouse_x);
-    void updateDrag(float mouse_x);
+    void beginFaderDrag(Rml::Element* element, float mouse_x);
+    void updateDrag(float mouse_x, float mouse_y);
+    void updateFader(float mouse_x);
     void endDrag();
 
+    void addTrack();
     void addAudioClip(const std::string& source, const std::string& name, double length_beats);
     void removeSelectedClip();
 
     static bool parseClipId(const Rml::String& element_id, TrackId& track_id, ClipId& clip_id);
+    static bool parseFaderId(const Rml::String& element_id, TrackId& track_id);
     static Rml::String makeClipId(TrackId track_id, ClipId clip_id);
+    static Rml::String makeFaderId(TrackId track_id);
 
     Project& project_;
     Engine& engine_;
     UndoStack undo_;
 
     UiModel model_;
-    ParamId toneGainId_ = kInvalidParamId;
 
     Rml::Context* context_ = nullptr;
     Rml::ElementDocument* document_ = nullptr;
+    Rml::Element* timeline_ = nullptr;
     Rml::Element* ruler_ = nullptr;
     Rml::Element* playhead_ = nullptr;
-    Rml::Element* lanes_ = nullptr;
+    Rml::Element* rows_ = nullptr;
     Rml::DataModelHandle model_handle_;
 
     bool backendReady_ = false;
@@ -83,7 +91,12 @@ private:
     TrackId selectedTrack_ = 0;
     ClipId selectedClip_ = 0;
 
+    std::vector<Rml::Element*> laneElements_;
+    std::vector<std::pair<TrackId, Rml::Element*>> faderFills_;
+    Rml::Element* highlightedLane_ = nullptr;
+
     DragMode dragMode_ = DragMode::None;
+
     TrackId dragTrack_ = 0;
     ClipId dragClip_ = 0;
     Rml::Element* dragElement_ = nullptr;
@@ -91,6 +104,16 @@ private:
     double dragGrabBeats_ = 0.0;
     double dragOriginalStart_ = 0.0;
     double dragPendingStart_ = 0.0;
+    TrackId dragTargetTrack_ = 0;
+    bool dragToNewTrack_ = false;
+
+    ParamId faderParam_ = kInvalidParamId;
+    TrackId faderTrack_ = 0;
+    Rml::Element* faderFill_ = nullptr;
+    float faderMin_ = 0.0f;
+    float faderMax_ = 1.0f;
+    float faderOldValue_ = 1.0f;
+    float faderPendingValue_ = 1.0f;
 };
 
 } // namespace mxr

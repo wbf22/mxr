@@ -9,31 +9,31 @@ namespace mxr {
 
 class MoveClipCommand : public Command {
 public:
-    MoveClipCommand(TrackId trackId, ClipId clipId, double newStartBeats,
+    MoveClipCommand(ClipId clipId, TrackId targetTrackId, double newStartBeats,
                     std::string label = "Move clip")
-        : trackId_(trackId), clipId_(clipId), newStart_(newStartBeats), label_(std::move(label)) {}
+        : clipId_(clipId), targetTrackId_(targetTrackId), newStart_(newStartBeats),
+          label_(std::move(label)) {}
 
     void apply(Project& project) override {
-        if (Clip* clip = project.findClip(trackId_, clipId_)) {
+        TrackId currentTrack = 0;
+        if (const Clip* clip = project.findClipAnywhere(clipId_, &currentTrack)) {
+            oldTrackId_ = currentTrack;
             oldStart_ = clip->startBeats;
-            clip->startBeats = newStart_;
         }
-        project.markChanged();
+        project.moveClip(clipId_, targetTrackId_, newStart_);
     }
 
     void revert(Project& project) override {
-        if (Clip* clip = project.findClip(trackId_, clipId_)) {
-            clip->startBeats = oldStart_;
-        }
-        project.markChanged();
+        project.moveClip(clipId_, oldTrackId_, oldStart_);
     }
 
     std::string name() const override { return label_; }
 
 private:
-    TrackId trackId_;
     ClipId clipId_;
+    TrackId targetTrackId_;
     double newStart_;
+    TrackId oldTrackId_ = 0;
     double oldStart_ = 0.0;
     std::string label_;
 };

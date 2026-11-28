@@ -5,13 +5,17 @@
 #include <cstdio>
 #include <memory>
 #include <string>
+#include <utility>
 
 #include <RmlUi/Core.h>
 
 #include "RmlUi_Backend.h"
 #include "core/commands/AddClipCommand.h"
+#include "core/commands/AddTrackCommand.h"
+#include "core/commands/CompoundCommand.h"
 #include "core/commands/MoveClipCommand.h"
 #include "core/commands/RemoveClipCommand.h"
+#include "core/commands/SetParamCommand.h"
 #include "engine/Engine.h"
 
 namespace mxr {
@@ -76,6 +80,10 @@ bool App::init() {
             t.playing.store(!t.playing.load());
         });
     constructor.BindEventCallback(
+        "add_track", [this](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
+            addTrack();
+        });
+    constructor.BindEventCallback(
         "load_file", [this](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
             const std::string path = model_.file_path;
             if (!engine_.loadFileAsset(path)) return;
@@ -109,8 +117,9 @@ bool App::init() {
 
     ruler_ = document_->GetElementById("ruler");
     playhead_ = document_->GetElementById("playhead");
-    lanes_ = document_->GetElementById("lanes");
-    if (!ruler_ || !playhead_ || !lanes_) return false;
+    rows_ = document_->GetElementById("track-rows");
+    timeline_ = document_->GetElementById("timeline");
+    if (!ruler_ || !playhead_ || !rows_ || !timeline_) return false;
 
     ruler_->AddEventListener("mousedown", this);
     document_->AddEventListener("mousemove", this);
@@ -118,6 +127,7 @@ bool App::init() {
 
     buildRulerTicks();
     rebuildTimeline();
+    engine_.rebuildPlan(project_);
 
     document_->Show();
 
@@ -128,8 +138,10 @@ bool App::init() {
 void App::shutdown() {
     context_ = nullptr;
     document_ = nullptr;
-    ruler_ = playhead_ = lanes_ = nullptr;
-    dragElement_ = dragLane_ = nullptr;
+    timeline_ = ruler_ = playhead_ = rows_ = nullptr;
+    dragElement_ = dragLane_ = highlightedLane_ = faderFill_ = nullptr;
+    laneElements_.clear();
+    faderFills_.clear();
     if (rmlReady_) {
         Rml::Shutdown();
         rmlReady_ = false;
@@ -154,6 +166,8 @@ void App::frame() {
         engine_.rebuildPlan(project_);
         rebuildTimeline();
     }
+    engine_.syncTrackGains(project_);
+    syncTrackHeaders();
     updatePlayhead();
     context_->Update();
     Backend::BeginFrame();
@@ -191,6 +205,20 @@ void App::syncModel() {
     }
 }
 
+void App::syncTrackHeaders() {
+    if (dragMode_ == DragMode::Fader) return;
+
+    for (auto& entry : faderFills_) {
+        const Track* track = project_.findTrack(entry.first);
+        if (!track) continue;
+        const Param* param = project_.params().find(track->volumeParam);
+        if (!param) continue;
+        const float range = param->range.max - param->range.min;
+        const float ratio = range > 0.0f ? (param->value - param->range.min) / range : 0.0f;
+        entry.second->SetProperty("width", std::to_string(static_cast<int>(ratio * 100.0f)) + "%");
+    }
+}
+
 void App::buildRulerTicks() {
     ruler_->SetInnerRML("");
 
@@ -205,7 +233,7 @@ void App::buildRulerTicks() {
 
         Rml::ElementPtr label = document_->CreateElement("div");
         label->SetClass("tick-label", true);
-        label->SetInnerRML(std::to_string(bar + 1));
+        label->SetInnerRML(std::to_string(bar));
         tick->AppendChild(std::move(label));
 
         ruler_->AppendChild(std::move(tick));
@@ -221,11 +249,38 @@ void App::buildRulerTicks() {
 }
 
 void App::rebuildTimeline() {
-    lanes_->SetInnerRML("");
+    rows_->SetInnerRML("");
+    laneElements_.clear();
+    faderFills_.clear();
+    highlightedLane_ = nullptr;
     dragElement_ = nullptr;
     dragLane_ = nullptr;
 
     for (const Track& track : project_.tracks()) {
+        Rml::ElementPtr header = document_->CreateElement("div");
+        header->SetClass("track-header", true);
+
+        Rml::ElementPtr name = document_->CreateElement("div");
+        name->SetClass("track-name", true);
+        name->SetInnerRML(track.name);
+        header->AppendChild(std::move(name));
+
+        Rml::ElementPtr fader = document_->CreateElement("div");
+        fader->SetClass("fader", true);
+        fader->SetId(makeFaderId(track.id));
+        Rml::ElementPtr fill = document_->CreateElement("div");
+        fill->SetClass("fader-fill", true);
+        Rml::Element* fillRaw = fill.get();
+        fader->AppendChild(std::move(fill));
+        fader->AddEventListener("mousedown", this);
+        header->AppendChild(std::move(fader));
+
+        faderFills_.emplace_back(track.id, fillRaw);
+
+        Rml::ElementPtr row = document_->CreateElement("div");
+        row->SetClass("track-row", true);
+        row->AppendChild(std::move(header));
+
         Rml::ElementPtr lane = document_->CreateElement("div");
         lane->SetClass("lane", true);
         Rml::Element* laneRaw = lane.get();
@@ -244,7 +299,9 @@ void App::rebuildTimeline() {
             laneRaw->AppendChild(std::move(element));
         }
 
-        lanes_->AppendChild(std::move(lane));
+        row->AppendChild(std::move(lane));
+        rows_->AppendChild(std::move(row));
+        laneElements_.push_back(laneRaw);
     }
 
     lastRevision_ = project_.revision();
@@ -252,7 +309,8 @@ void App::rebuildTimeline() {
 
 void App::updatePlayhead() {
     const double position = project_.transport().positionBeats.load();
-    const float left = static_cast<float>(position * kPixelsPerBeat);
+    const float offset = ruler_->GetAbsoluteLeft() - timeline_->GetAbsoluteLeft();
+    const float left = offset + static_cast<float>(position * kPixelsPerBeat);
     if (left != lastPlayheadLeft_) {
         lastPlayheadLeft_ = left;
         playhead_->SetProperty("left", std::to_string(static_cast<int>(left)) + "px");
@@ -290,31 +348,144 @@ void App::beginClipDrag(Rml::Element* element, float mouse_x) {
     dragLane_ = element->GetParentNode();
     dragOriginalStart_ = clip->startBeats;
     dragPendingStart_ = clip->startBeats;
+    dragTargetTrack_ = trackId;
+    dragToNewTrack_ = false;
     dragGrabBeats_ = (mouse_x - element->GetAbsoluteLeft()) / kPixelsPerBeat;
 }
 
-void App::updateDrag(float mouse_x) {
+void App::beginFaderDrag(Rml::Element* element, float mouse_x) {
+    TrackId trackId = 0;
+    if (!parseFaderId(element->GetId(), trackId)) return;
+
+    const Track* track = project_.findTrack(trackId);
+    if (!track) return;
+    const Param* param = project_.params().find(track->volumeParam);
+    if (!param) return;
+
+    dragMode_ = DragMode::Fader;
+    faderTrack_ = trackId;
+    faderParam_ = track->volumeParam;
+    faderFill_ = element->GetChild(0);
+    faderMin_ = param->range.min;
+    faderMax_ = param->range.max;
+    faderOldValue_ = param->value;
+    faderPendingValue_ = param->value;
+    updateFader(mouse_x);
+}
+
+void App::updateFader(float mouse_x) {
+    if (!faderFill_) return;
+    Rml::Element* fader = faderFill_->GetParentNode();
+    if (!fader) return;
+
+    const float width = fader->GetClientWidth();
+    if (width <= 0.0f) return;
+
+    const float ratio =
+        std::clamp(static_cast<float>((mouse_x - fader->GetAbsoluteLeft()) / width), 0.0f, 1.0f);
+    faderPendingValue_ = faderMin_ + ratio * (faderMax_ - faderMin_);
+    faderFill_->SetProperty("width", std::to_string(static_cast<int>(ratio * 100.0f)) + "%");
+}
+
+void App::updateDrag(float mouse_x, float mouse_y) {
     if (dragMode_ == DragMode::Seek) {
         const double left = ruler_->GetAbsoluteLeft();
         const double beat = std::clamp((mouse_x - left) / kPixelsPerBeat, 0.0, kTimelineBeats);
         project_.transport().positionBeats.store(beat);
         lastPlayheadLeft_ = -1.0f;
-    } else if (dragMode_ == DragMode::Clip && dragLane_ && dragElement_) {
-        const double laneLeft = dragLane_->GetAbsoluteLeft();
-        double beat = (mouse_x - laneLeft) / kPixelsPerBeat - dragGrabBeats_;
-        beat = std::clamp(snap(beat), 0.0, kTimelineBeats);
-        dragPendingStart_ = beat;
-        dragElement_->SetProperty("left", std::to_string(static_cast<int>(beat * kPixelsPerBeat)) + "px");
+        return;
     }
+
+    if (dragMode_ == DragMode::Fader) {
+        updateFader(mouse_x);
+        return;
+    }
+
+    if (dragMode_ != DragMode::Clip || !dragElement_) return;
+
+    const double laneLeft = dragLane_ ? dragLane_->GetAbsoluteLeft() : 0.0;
+    double beat = (mouse_x - laneLeft) / kPixelsPerBeat - dragGrabBeats_;
+    beat = std::clamp(snap(beat), 0.0, kTimelineBeats);
+    dragPendingStart_ = beat;
+    dragElement_->SetProperty("left", std::to_string(static_cast<int>(beat * kPixelsPerBeat)) + "px");
+
+    dragToNewTrack_ = false;
+    dragTargetTrack_ = 0;
+    int target = -1;
+    for (int i = 0; i < static_cast<int>(laneElements_.size()); ++i) {
+        const float top = laneElements_[i]->GetAbsoluteTop();
+        const float height = laneElements_[i]->GetClientHeight();
+        if (mouse_y >= top && mouse_y < top + height) {
+            target = i;
+            break;
+        }
+    }
+
+    if (target >= 0 && target < static_cast<int>(project_.tracks().size())) {
+        dragTargetTrack_ = project_.tracks()[target].id;
+    } else if (!laneElements_.empty()) {
+        const float lastBottom =
+            laneElements_.back()->GetAbsoluteTop() + laneElements_.back()->GetClientHeight();
+        if (mouse_y >= lastBottom) {
+            dragToNewTrack_ = true;
+        } else if (!project_.tracks().empty()) {
+            dragTargetTrack_ = project_.tracks().front().id;
+        }
+    }
+
+    for (Rml::Element* lane : laneElements_) {
+        lane->SetClass("drop", false);
+    }
+    if (target >= 0 && target < static_cast<int>(laneElements_.size())) {
+        laneElements_[target]->SetClass("drop", true);
+    }
+    rows_->SetClass("new-track", dragToNewTrack_);
 }
 
 void App::endDrag() {
-    if (dragMode_ == DragMode::Clip && dragPendingStart_ != dragOriginalStart_) {
-        undo_.perform(std::make_unique<MoveClipCommand>(dragTrack_, dragClip_, dragPendingStart_));
+    for (Rml::Element* lane : laneElements_) {
+        lane->SetClass("drop", false);
     }
+    if (rows_) rows_->SetClass("new-track", false);
+
+    if (dragMode_ == DragMode::Clip) {
+        if (dragToNewTrack_) {
+            const TrackId newTrackId = project_.allocId();
+            auto compound = std::make_unique<CompoundCommand>("Move clip to new track");
+            compound->add(std::make_unique<AddTrackCommand>(
+                newTrackId, "Track " + std::to_string(project_.tracks().size() + 1)));
+            compound->add(std::make_unique<MoveClipCommand>(dragClip_, newTrackId, dragPendingStart_));
+            undo_.perform(std::move(compound));
+            selectedTrack_ = newTrackId;
+            selectedClip_ = dragClip_;
+        } else if (dragTargetTrack_ != 0) {
+            const bool moved = dragPendingStart_ != dragOriginalStart_ || dragTargetTrack_ != dragTrack_;
+            if (moved) {
+                undo_.perform(
+                    std::make_unique<MoveClipCommand>(dragClip_, dragTargetTrack_, dragPendingStart_));
+                selectedTrack_ = dragTargetTrack_;
+                selectedClip_ = dragClip_;
+            }
+        }
+    } else if (dragMode_ == DragMode::Fader) {
+        if (faderPendingValue_ != faderOldValue_) {
+            undo_.perform(
+                std::make_unique<SetParamCommand>(faderParam_, faderPendingValue_, "Set volume"));
+        }
+        faderFill_ = nullptr;
+        faderParam_ = kInvalidParamId;
+        faderTrack_ = 0;
+    }
+
     dragMode_ = DragMode::None;
     dragElement_ = nullptr;
     dragLane_ = nullptr;
+}
+
+void App::addTrack() {
+    const TrackId id = project_.allocId();
+    const std::string name = "Track " + std::to_string(project_.tracks().size() + 1);
+    undo_.perform(std::make_unique<AddTrackCommand>(id, name));
 }
 
 void App::addAudioClip(const std::string& source, const std::string& name, double lengthBeats) {
@@ -341,7 +512,12 @@ void App::addAudioClip(const std::string& source, const std::string& name, doubl
 
 void App::removeSelectedClip() {
     if (selectedClip_ == 0) return;
-    undo_.perform(std::make_unique<RemoveClipCommand>(selectedTrack_, selectedClip_, "Remove clip"));
+    TrackId trackId = 0;
+    if (!project_.findClipAnywhere(selectedClip_, &trackId)) {
+        selectedClip_ = 0;
+        return;
+    }
+    undo_.perform(std::make_unique<RemoveClipCommand>(trackId, selectedClip_, "Remove clip"));
     selectedClip_ = 0;
 }
 
@@ -358,8 +534,22 @@ bool App::parseClipId(const Rml::String& element_id, TrackId& track_id, ClipId& 
     return true;
 }
 
+bool App::parseFaderId(const Rml::String& element_id, TrackId& track_id) {
+    if (element_id.rfind("fader:", 0) != 0) return false;
+    try {
+        track_id = std::stoull(element_id.substr(6));
+    } catch (...) {
+        return false;
+    }
+    return true;
+}
+
 Rml::String App::makeClipId(TrackId track_id, ClipId clip_id) {
     return "clip:" + std::to_string(track_id) + ":" + std::to_string(clip_id);
+}
+
+Rml::String App::makeFaderId(TrackId track_id) {
+    return "fader:" + std::to_string(track_id);
 }
 
 void App::ProcessEvent(Rml::Event& event) {
@@ -376,10 +566,14 @@ void App::ProcessEvent(Rml::Event& event) {
         } else if (id.rfind("clip:", 0) == 0) {
             beginClipDrag(element, mouse_x);
             event.StopPropagation();
+        } else if (id.rfind("fader:", 0) == 0) {
+            beginFaderDrag(element, mouse_x);
+            event.StopPropagation();
         }
     } else if (type == "mousemove") {
         if (dragMode_ != DragMode::None) {
-            updateDrag(event.GetParameter<float>("mouse_x", 0.0f));
+            updateDrag(event.GetParameter<float>("mouse_x", 0.0f),
+                       event.GetParameter<float>("mouse_y", 0.0f));
         }
     } else if (type == "mouseup") {
         if (dragMode_ != DragMode::None) {

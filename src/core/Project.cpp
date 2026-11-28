@@ -36,12 +36,17 @@ const Clip* Project::findClip(TrackId trackId, ClipId clipId) const {
 }
 
 TrackId Project::addTrack(std::string name) {
+    return insertTrack(allocId(), std::move(name))->id;
+}
+
+Track* Project::insertTrack(TrackId id, std::string name) {
     Track track;
-    track.id = allocId();
+    track.id = id;
     track.name = std::move(name);
+    track.volumeParam = params_.create(track.name + " Volume", ParamType::Float, {0.0f, 2.0f}, 1.0f);
     tracks_.push_back(std::move(track));
     markChanged();
-    return tracks_.back().id;
+    return &tracks_.back();
 }
 
 bool Project::removeTrack(TrackId id) {
@@ -68,6 +73,44 @@ bool Project::removeClip(TrackId trackId, ClipId clipId) {
     if (it == track->clips.end()) return false;
     track->clips.erase(it);
     markChanged();
+    return true;
+}
+
+Clip* Project::findClipAnywhere(ClipId clipId, TrackId* outTrackId) {
+    for (Track& track : tracks_) {
+        for (Clip& clip : track.clips) {
+            if (clip.id == clipId) {
+                if (outTrackId) *outTrackId = track.id;
+                return &clip;
+            }
+        }
+    }
+    return nullptr;
+}
+
+const Clip* Project::findClipAnywhere(ClipId clipId, TrackId* outTrackId) const {
+    for (const Track& track : tracks_) {
+        for (const Clip& clip : track.clips) {
+            if (clip.id == clipId) {
+                if (outTrackId) *outTrackId = track.id;
+                return &clip;
+            }
+        }
+    }
+    return nullptr;
+}
+
+bool Project::moveClip(ClipId clipId, TrackId targetTrackId, double startBeats) {
+    TrackId sourceTrackId = 0;
+    const Clip* found = findClipAnywhere(clipId, &sourceTrackId);
+    if (!found) return false;
+    if (!findTrack(targetTrackId)) return false;
+
+    Clip moved = *found;
+    moved.startBeats = startBeats;
+
+    removeClip(sourceTrackId, clipId);
+    addClip(targetTrackId, moved);
     return true;
 }
 

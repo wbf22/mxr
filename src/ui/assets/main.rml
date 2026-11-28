@@ -14,14 +14,18 @@
 		<input class="path" type="text" data-value="file_path"/>
 		<button data-event-click="load_file">Load</button>
 		<button data-event-click="add_tone">Tone</button>
+		<button data-event-click="add_track">New Track</button>
 		<button data-event-click="remove_clip">Remove</button>
 		<button data-event-click="undo">Undo</button>
 		<button data-event-click="redo">Redo</button>
 		<span class="muted">undo {{undo_depth}} / redo {{redo_depth}}</span>
 	</div>
 	<div id="timeline">
-		<div id="ruler"></div>
-		<div id="lanes"></div>
+		<div id="ruler-row">
+			<div class="row-gutter"></div>
+			<div id="ruler"></div>
+		</div>
+		<div id="track-rows"></div>
 		<div id="playhead"></div>
 	</div>
 </body>

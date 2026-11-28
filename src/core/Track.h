@@ -4,6 +4,8 @@
 #include <string>
 #include <vector>
 
+#include "core/Param.h"
+
 namespace mxr {
 
 using TrackId = std::uint64_t;
@@ -23,6 +25,7 @@ struct Clip {
 struct Track {
     TrackId id = 0;
     std::string name;
+    ParamId volumeParam = kInvalidParamId;
     std::vector<Clip> clips;
 };
 

@@ -12,6 +12,8 @@
 #include "core/Project.h"
 #include "core/UndoStack.h"
 #include "core/commands/AddClipCommand.h"
+#include "core/commands/AddTrackCommand.h"
+#include "core/commands/CompoundCommand.h"
 #include "core/commands/MoveClipCommand.h"
 #include "core/commands/RemoveClipCommand.h"
 #include "core/commands/SetParamCommand.h"
@@ -123,7 +125,7 @@ TEST_CASE("moving a clip is undoable") {
     undo.perform(std::make_unique<AddClipCommand>(trackId, clip));
     const ClipId clipId = project.findTrack(trackId)->clips.front().id;
 
-    undo.perform(std::make_unique<MoveClipCommand>(trackId, clipId, 8.0));
+    undo.perform(std::make_unique<MoveClipCommand>(clipId, trackId, 8.0));
     CHECK(project.findClip(trackId, clipId)->startBeats == doctest::Approx(8.0));
 
     undo.undo();
@@ -245,4 +247,77 @@ TEST_CASE("decoding a wav file yields samples") {
     CHECK(data->frameCount() == 100);
 
     std::filesystem::remove(path);
+}
+
+TEST_CASE("adding a track creates a volume param and is undoable") {
+    Project project;
+    UndoStack undo(project);
+    REQUIRE(project.tracks().size() == 1);
+
+    const TrackId id = project.allocId();
+    undo.perform(std::make_unique<AddTrackCommand>(id, "Track 2"));
+
+    REQUIRE(project.tracks().size() == 2);
+    const Track* track = project.findTrack(id);
+    REQUIRE(track != nullptr);
+    CHECK(track->volumeParam != kInvalidParamId);
+    CHECK(project.params().value(track->volumeParam) == doctest::Approx(1.0f));
+
+    undo.undo();
+    CHECK(project.tracks().size() == 1);
+    CHECK(project.findTrack(id) == nullptr);
+
+    undo.redo();
+    REQUIRE(project.tracks().size() == 2);
+    CHECK(project.findTrack(id) != nullptr);
+}
+
+TEST_CASE("moving a clip to another track is undoable") {
+    Project project;
+    const TrackId track1 = project.tracks().front().id;
+
+    UndoStack undo(project);
+    Clip clip;
+    clip.startBeats = 1.0;
+    undo.perform(std::make_unique<AddClipCommand>(track1, clip));
+    const ClipId clipId = project.findTrack(track1)->clips.front().id;
+
+    const TrackId track2 = project.allocId();
+    undo.perform(std::make_unique<AddTrackCommand>(track2, "Track 2"));
+
+    undo.perform(std::make_unique<MoveClipCommand>(clipId, track2, 0.0));
+    CHECK(project.findTrack(track1)->clips.empty());
+    REQUIRE(project.findTrack(track2)->clips.size() == 1);
+    CHECK(project.findClip(track2, clipId)->startBeats == doctest::Approx(0.0));
+
+    undo.undo();
+    CHECK(project.findTrack(track2)->clips.empty());
+    REQUIRE(project.findTrack(track1)->clips.size() == 1);
+    CHECK(project.findClip(track1, clipId) != nullptr);
+}
+
+TEST_CASE("compound move-to-new-track undoes as a single step") {
+    Project project;
+    const TrackId track1 = project.tracks().front().id;
+
+    UndoStack undo(project);
+    Clip clip;
+    clip.startBeats = 2.0;
+    undo.perform(std::make_unique<AddClipCommand>(track1, clip));
+    const ClipId clipId = project.findTrack(track1)->clips.front().id;
+
+    const TrackId newTrack = project.allocId();
+    auto compound = std::make_unique<CompoundCommand>("Move clip to new track");
+    compound->add(std::make_unique<AddTrackCommand>(newTrack, "Track 2"));
+    compound->add(std::make_unique<MoveClipCommand>(clipId, newTrack, 0.0));
+    undo.perform(std::move(compound));
+
+    REQUIRE(project.tracks().size() == 2);
+    CHECK(project.findTrack(track1)->clips.empty());
+    CHECK(project.findClip(newTrack, clipId) != nullptr);
+
+    undo.undo();
+    CHECK(project.tracks().size() == 1);
+    REQUIRE(project.findTrack(track1)->clips.size() == 1);
+    CHECK(project.findClip(track1, clipId)->startBeats == doctest::Approx(2.0));
 }
