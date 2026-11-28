@@ -14,6 +14,7 @@
 		<input class="path" type="text" data-value="file_path"/>
 		<button data-event-click="load_file">Load</button>
 		<button data-event-click="add_tone">Tone</button>
+		<button data-event-click="add_midi">MIDI</button>
 		<button data-event-click="add_track">New Track</button>
 		<button data-event-click="remove_clip">Remove</button>
 		<button data-event-click="undo">Undo</button>
@@ -27,6 +28,16 @@
 		</div>
 		<div id="track-rows"></div>
 		<div id="playhead"></div>
+	</div>
+	<div id="piano-roll" class="hidden">
+		<div id="pr-header">
+			<span id="pr-title">MIDI Editor</span>
+			<button data-event-click="close_piano_roll">Close</button>
+		</div>
+		<div id="pr-body">
+			<div id="pr-keys"></div>
+			<div id="pr-grid"></div>
+		</div>
 	</div>
 </body>
 </rml>

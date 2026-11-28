@@ -47,6 +47,10 @@ public:
     bool removeClip(TrackId trackId, ClipId clipId);
     bool moveClip(ClipId clipId, TrackId targetTrackId, double startBeats);
 
+    bool addMidiNote(TrackId trackId, ClipId clipId, const MidiNote& note);
+    bool removeMidiNote(TrackId trackId, ClipId clipId, std::uint64_t noteId);
+    MidiNote* findMidiNote(TrackId trackId, ClipId clipId, std::uint64_t noteId);
+
     std::uint64_t allocId() { return nextId_++; }
 
     std::uint64_t revision() const { return revision_; }

@@ -12,10 +12,12 @@
 #include "core/Project.h"
 #include "core/UndoStack.h"
 #include "core/commands/AddClipCommand.h"
+#include "core/commands/AddMidiNoteCommand.h"
 #include "core/commands/AddTrackCommand.h"
 #include "core/commands/CompoundCommand.h"
 #include "core/commands/MoveClipCommand.h"
 #include "core/commands/RemoveClipCommand.h"
+#include "core/commands/RemoveMidiNoteCommand.h"
 #include "core/commands/SetParamCommand.h"
 #include "engine/AudioAsset.h"
 
@@ -153,6 +155,67 @@ TEST_CASE("removing a clip is undoable") {
     REQUIRE(project.findClip(trackId, clipId) != nullptr);
     CHECK(project.findClip(trackId, clipId)->startBeats == doctest::Approx(3.0));
     CHECK(project.findClip(trackId, clipId)->name == "Audio");
+}
+
+TEST_CASE("adding a midi note to a clip is undoable") {
+    Project project;
+    const TrackId trackId = project.tracks().front().id;
+
+    UndoStack undo(project);
+    Clip clip;
+    clip.type = ClipType::Midi;
+    clip.name = "MIDI";
+    auto addClip = std::make_unique<AddClipCommand>(trackId, clip);
+    AddClipCommand* addClipRaw = addClip.get();
+    undo.perform(std::move(addClip));
+    const ClipId clipId = addClipRaw->clipId();
+
+    MidiNote note;
+    note.pitch = 64;
+    note.startBeats = 1.0;
+    note.lengthBeats = 0.25;
+    auto addNote = std::make_unique<AddMidiNoteCommand>(trackId, clipId, note);
+    AddMidiNoteCommand* addNoteRaw = addNote.get();
+    undo.perform(std::move(addNote));
+
+    const MidiNote* stored = project.findMidiNote(trackId, clipId, addNoteRaw->noteId());
+    REQUIRE(stored != nullptr);
+    CHECK(stored->pitch == 64);
+    CHECK(stored->startBeats == doctest::Approx(1.0));
+    CHECK(addNoteRaw->noteId() != 0);
+
+    undo.undo();
+    CHECK(project.findMidiNote(trackId, clipId, addNoteRaw->noteId()) == nullptr);
+
+    undo.redo();
+    CHECK(project.findMidiNote(trackId, clipId, addNoteRaw->noteId()) != nullptr);
+}
+
+TEST_CASE("removing a midi note is undoable") {
+    Project project;
+    const TrackId trackId = project.tracks().front().id;
+
+    UndoStack undo(project);
+    Clip clip;
+    clip.type = ClipType::Midi;
+    undo.perform(std::make_unique<AddClipCommand>(trackId, clip));
+    const ClipId clipId = project.findTrack(trackId)->clips.front().id;
+
+    MidiNote note;
+    note.pitch = 60;
+    note.startBeats = 0.5;
+    auto addNote = std::make_unique<AddMidiNoteCommand>(trackId, clipId, note);
+    AddMidiNoteCommand* addNoteRaw = addNote.get();
+    undo.perform(std::move(addNote));
+    const std::uint64_t noteId = addNoteRaw->noteId();
+
+    undo.perform(std::make_unique<RemoveMidiNoteCommand>(trackId, clipId, noteId));
+    CHECK(project.findMidiNote(trackId, clipId, noteId) == nullptr);
+
+    undo.undo();
+    REQUIRE(project.findMidiNote(trackId, clipId, noteId) != nullptr);
+    CHECK(project.findMidiNote(trackId, clipId, noteId)->pitch == 60);
+    CHECK(project.findMidiNote(trackId, clipId, noteId)->startBeats == doctest::Approx(0.5));
 }
 
 TEST_CASE("structural changes bump the project revision") {

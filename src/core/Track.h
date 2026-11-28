@@ -13,6 +13,14 @@ using ClipId = std::uint64_t;
 
 enum class ClipType { Audio, Midi };
 
+struct MidiNote {
+    std::uint64_t id = 0;
+    int pitch = 60;
+    double startBeats = 0.0;
+    double lengthBeats = 0.25;
+    float velocity = 1.0f;
+};
+
 struct Clip {
     ClipId id = 0;
     ClipType type = ClipType::Audio;
@@ -20,6 +28,7 @@ struct Clip {
     std::string source;
     double startBeats = 0.0;
     double lengthBeats = 4.0;
+    std::vector<MidiNote> notes;
 };
 
 struct Track {

@@ -23,9 +23,17 @@ struct RenderClip {
     float gain = 1.0f;
 };
 
+struct RenderMidiNote {
+    double frequency = 440.0;
+    double startBeats = 0.0;
+    double lengthBeats = 0.25;
+    float gain = 0.3f;
+};
+
 struct RenderTrack {
     TrackId id = 0;
     std::vector<RenderClip> clips;
+    std::vector<RenderMidiNote> notes;
     mutable std::atomic<float> gain{1.0f};
 };
 

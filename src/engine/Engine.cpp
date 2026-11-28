@@ -10,6 +10,15 @@
 #include "core/Project.h"
 
 namespace mxr {
+namespace {
+
+constexpr double kTwoPi = 6.283185307179586;
+
+double midiFrequency(int pitch) {
+    return 440.0 * std::pow(2.0, (pitch - 69) / 12.0);
+}
+
+} // namespace
 
 Engine::Engine(Project& project) : project_(project) {
     ma_device_config config = ma_device_config_init(ma_device_type_playback);
@@ -114,6 +123,36 @@ void Engine::render(float* interleaved, int channels, int frames) {
                     if (channels > 1) interleaved[i * channels + 1] += right * gain;
                 }
             }
+
+            for (const RenderMidiNote& note : track->notes) {
+                const double noteStart = note.startBeats * framesPerBeat;
+                const double noteEnd = noteStart + note.lengthBeats * framesPerBeat;
+                if (noteEnd <= blockStartFrame || noteStart >= blockEndFrame) continue;
+
+                const double noteFrames = noteEnd - noteStart;
+                const long long first = static_cast<long long>(
+                    std::max(0.0, std::ceil(noteStart - blockStartFrame)));
+                const long long last = static_cast<long long>(
+                    std::min(static_cast<double>(frames), std::floor(noteEnd - blockStartFrame)));
+                const double fadeFrames = std::min(0.005 * sampleRate_, noteFrames * 0.5);
+                const float gain = note.gain * trackGain;
+
+                for (long long i = first; i < last; ++i) {
+                    const double pos = blockStartFrame + static_cast<double>(i) - noteStart;
+                    double envelope = 1.0;
+                    if (fadeFrames > 0.0) {
+                        if (pos < fadeFrames) {
+                            envelope = pos / fadeFrames;
+                        } else if (noteFrames - pos < fadeFrames) {
+                            envelope = (noteFrames - pos) / fadeFrames;
+                        }
+                    }
+                    const float sample = static_cast<float>(
+                        gain * envelope * std::sin(kTwoPi * note.frequency * pos / sampleRate_));
+                    interleaved[i * channels] += sample;
+                    if (channels > 1) interleaved[i * channels + 1] += sample;
+                }
+            }
         }
     }
 
@@ -144,6 +183,18 @@ void Engine::rebuildPlan(const Project& project) {
         renderTrack->clips.reserve(track.clips.size());
 
         for (const Clip& clip : track.clips) {
+            if (clip.type == ClipType::Midi) {
+                for (const MidiNote& note : clip.notes) {
+                    RenderMidiNote renderNote;
+                    renderNote.frequency = midiFrequency(note.pitch);
+                    renderNote.startBeats = clip.startBeats + note.startBeats;
+                    renderNote.lengthBeats = note.lengthBeats;
+                    renderNote.gain = 0.3f * (note.velocity > 0.0f ? note.velocity : 1.0f);
+                    renderTrack->notes.push_back(renderNote);
+                }
+                continue;
+            }
+
             auto data = assets_.get(clip.source);
             if (!data) continue;
 

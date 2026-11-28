@@ -114,4 +114,31 @@ bool Project::moveClip(ClipId clipId, TrackId targetTrackId, double startBeats) 
     return true;
 }
 
+bool Project::addMidiNote(TrackId trackId, ClipId clipId, const MidiNote& note) {
+    Clip* clip = findClip(trackId, clipId);
+    if (!clip) return false;
+    clip->notes.push_back(note);
+    markChanged();
+    return true;
+}
+
+bool Project::removeMidiNote(TrackId trackId, ClipId clipId, std::uint64_t noteId) {
+    Clip* clip = findClip(trackId, clipId);
+    if (!clip) return false;
+    auto it = std::find_if(clip->notes.begin(), clip->notes.end(),
+                           [noteId](const MidiNote& n) { return n.id == noteId; });
+    if (it == clip->notes.end()) return false;
+    clip->notes.erase(it);
+    markChanged();
+    return true;
+}
+
+MidiNote* Project::findMidiNote(TrackId trackId, ClipId clipId, std::uint64_t noteId) {
+    Clip* clip = findClip(trackId, clipId);
+    if (!clip) return nullptr;
+    auto it = std::find_if(clip->notes.begin(), clip->notes.end(),
+                           [noteId](const MidiNote& n) { return n.id == noteId; });
+    return it == clip->notes.end() ? nullptr : &*it;
+}
+
 } // namespace mxr

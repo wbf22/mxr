@@ -11,10 +11,12 @@
 
 #include "RmlUi_Backend.h"
 #include "core/commands/AddClipCommand.h"
+#include "core/commands/AddMidiNoteCommand.h"
 #include "core/commands/AddTrackCommand.h"
 #include "core/commands/CompoundCommand.h"
 #include "core/commands/MoveClipCommand.h"
 #include "core/commands/RemoveClipCommand.h"
+#include "core/commands/RemoveMidiNoteCommand.h"
 #include "core/commands/SetParamCommand.h"
 #include "engine/Engine.h"
 
@@ -26,6 +28,31 @@ constexpr const char* kFontDir = MXR_FONT_DIR;
 constexpr double kPixelsPerBeat = 40.0;
 constexpr double kTimelineBeats = 32.0;
 constexpr double kSnapBeats = 0.25;
+
+constexpr int kPrLowNote = 48;   // C3
+constexpr int kPrHighNote = 72;  // C5
+constexpr int kPrRows = kPrHighNote - kPrLowNote + 1;
+constexpr int kPrSteps = 16;     // one bar of sixteenth notes
+constexpr double kPrRowHeight = 15.0;
+constexpr double kPrColWidth = 30.0;
+constexpr double kPrStepBeats = 0.25;
+
+bool isBlackKey(int pitch) {
+    switch (((pitch % 12) + 12) % 12) {
+        case 1:
+        case 3:
+        case 6:
+        case 8:
+        case 10:
+            return true;
+        default:
+            return false;
+    }
+}
+
+std::string px(double value) {
+    return std::to_string(static_cast<int>(value)) + "px";
+}
 
 Rml::String formatBeats(double beats) {
     char buffer[32];
@@ -102,6 +129,14 @@ bool App::init() {
             addAudioClip(key, "Tone", 2.0 * tempo / 60.0);
         });
     constructor.BindEventCallback(
+        "add_midi", [this](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
+            addMidiClip();
+        });
+    constructor.BindEventCallback(
+        "close_piano_roll", [this](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
+            closePianoRoll();
+        });
+    constructor.BindEventCallback(
         "remove_clip", [this](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
             removeSelectedClip();
         });
@@ -119,9 +154,14 @@ bool App::init() {
     playhead_ = document_->GetElementById("playhead");
     rows_ = document_->GetElementById("track-rows");
     timeline_ = document_->GetElementById("timeline");
-    if (!ruler_ || !playhead_ || !rows_ || !timeline_) return false;
+    pianoRoll_ = document_->GetElementById("piano-roll");
+    prKeys_ = document_->GetElementById("pr-keys");
+    prGrid_ = document_->GetElementById("pr-grid");
+    if (!ruler_ || !playhead_ || !rows_ || !timeline_ || !pianoRoll_ || !prKeys_ || !prGrid_)
+        return false;
 
     ruler_->AddEventListener("mousedown", this);
+    prGrid_->AddEventListener("dblclick", this);
     document_->AddEventListener("mousemove", this);
     document_->AddEventListener("mouseup", this);
 
@@ -139,6 +179,7 @@ void App::shutdown() {
     context_ = nullptr;
     document_ = nullptr;
     timeline_ = ruler_ = playhead_ = rows_ = nullptr;
+    pianoRoll_ = prKeys_ = prGrid_ = nullptr;
     dragElement_ = dragLane_ = highlightedLane_ = faderFill_ = nullptr;
     laneElements_.clear();
     faderRefs_.clear();
@@ -165,6 +206,7 @@ void App::frame() {
     if (project_.revision() != lastRevision_) {
         engine_.rebuildPlan(project_);
         rebuildTimeline();
+        if (pianoClip_ != 0) buildPianoRoll();
     }
     engine_.syncTrackGains(project_);
     syncTrackHeaders();
@@ -302,6 +344,9 @@ void App::rebuildTimeline() {
         for (const Clip& clip : track.clips) {
             Rml::ElementPtr element = document_->CreateElement("div");
             element->SetClass("clip", true);
+            if (clip.type == ClipType::Midi) {
+                element->SetClass("midi", true);
+            }
             if (track.id == selectedTrack_ && clip.id == selectedClip_) {
                 element->SetClass("selected", true);
             }
@@ -310,6 +355,9 @@ void App::rebuildTimeline() {
             element->SetProperty("width", std::to_string(static_cast<int>(clip.lengthBeats * kPixelsPerBeat)) + "px");
             element->SetInnerRML(clip.name);
             element->AddEventListener("mousedown", this);
+            if (clip.type == ClipType::Midi) {
+                element->AddEventListener("dblclick", this);
+            }
             laneRaw->AppendChild(std::move(element));
         }
 
@@ -535,6 +583,132 @@ void App::removeSelectedClip() {
     selectedClip_ = 0;
 }
 
+void App::addMidiClip() {
+    if (project_.tracks().empty()) return;
+
+    TrackId trackId = selectedTrack_;
+    if (!project_.findTrack(trackId)) {
+        trackId = project_.tracks().front().id;
+    }
+
+    Clip clip;
+    clip.type = ClipType::Midi;
+    clip.name = "MIDI";
+    clip.startBeats = std::clamp(snap(project_.transport().positionBeats.load()), 0.0, kTimelineBeats);
+    clip.lengthBeats = kPrSteps * kPrStepBeats;
+
+    auto command = std::make_unique<AddClipCommand>(trackId, clip, "Add MIDI clip");
+    AddClipCommand* raw = command.get();
+    undo_.perform(std::move(command));
+
+    selectedTrack_ = trackId;
+    selectedClip_ = raw->clipId();
+}
+
+void App::openPianoRoll(TrackId track_id, ClipId clip_id) {
+    const Clip* clip = project_.findClip(track_id, clip_id);
+    if (!clip || clip->type != ClipType::Midi) return;
+
+    dragMode_ = DragMode::None;
+    dragElement_ = nullptr;
+    dragLane_ = nullptr;
+
+    pianoTrack_ = track_id;
+    pianoClip_ = clip_id;
+    pianoRoll_->SetClass("hidden", false);
+    buildPianoRoll();
+}
+
+void App::closePianoRoll() {
+    if (pianoRoll_) pianoRoll_->SetClass("hidden", true);
+    pianoTrack_ = 0;
+    pianoClip_ = 0;
+}
+
+void App::buildPianoRoll() {
+    if (!prKeys_ || !prGrid_) return;
+
+    const Clip* clip = project_.findClip(pianoTrack_, pianoClip_);
+    if (!clip) {
+        closePianoRoll();
+        return;
+    }
+
+    prKeys_->SetInnerRML("");
+    prGrid_->SetInnerRML("");
+    prGrid_->SetProperty("width", px(kPrSteps * kPrColWidth));
+    prGrid_->SetProperty("height", px(kPrRows * kPrRowHeight));
+
+    for (int row = 0; row < kPrRows; ++row) {
+        const int pitch = kPrHighNote - row;
+        Rml::ElementPtr key = document_->CreateElement("div");
+        key->SetClass("pr-key", true);
+        if (isBlackKey(pitch)) key->SetClass("black", true);
+        if (pitch % 12 == 0) {
+            key->SetInnerRML("C" + std::to_string(pitch / 12 - 1));
+        }
+        prKeys_->AppendChild(std::move(key));
+    }
+
+    for (int step = 0; step <= kPrSteps; ++step) {
+        Rml::ElementPtr line = document_->CreateElement("div");
+        line->SetClass("pr-vline", true);
+        if (step % 4 == 0) line->SetClass("bar", true);
+        line->SetProperty("left", px(step * kPrColWidth));
+        prGrid_->AppendChild(std::move(line));
+    }
+
+    for (int row = 0; row <= kPrRows; ++row) {
+        Rml::ElementPtr line = document_->CreateElement("div");
+        line->SetClass("pr-hline", true);
+        line->SetProperty("top", px(row * kPrRowHeight));
+        prGrid_->AppendChild(std::move(line));
+    }
+
+    for (const MidiNote& note : clip->notes) {
+        Rml::ElementPtr element = document_->CreateElement("div");
+        element->SetClass("pr-note", true);
+        element->SetId("note:" + std::to_string(note.id));
+        element->SetProperty("left", px(note.startBeats / kPrStepBeats * kPrColWidth));
+        element->SetProperty("top", px((kPrHighNote - note.pitch) * kPrRowHeight));
+        element->SetProperty("width", px(note.lengthBeats / kPrStepBeats * kPrColWidth));
+        element->SetProperty("height", px(kPrRowHeight - 1.0));
+        prGrid_->AppendChild(std::move(element));
+    }
+}
+
+void App::handleGridDoubleClick(Rml::Element* target, float mouse_x, float mouse_y) {
+    if (!prGrid_ || pianoClip_ == 0) return;
+
+    if (target) {
+        const Rml::String& id = target->GetId();
+        if (id.rfind("note:", 0) == 0) {
+            try {
+                const std::uint64_t noteId = std::stoull(id.substr(5));
+                undo_.perform(std::make_unique<RemoveMidiNoteCommand>(
+                    pianoTrack_, pianoClip_, noteId, "Remove note"));
+            } catch (...) {
+            }
+            return;
+        }
+    }
+
+    const double x = static_cast<double>(mouse_x) - prGrid_->GetAbsoluteLeft();
+    const double y = static_cast<double>(mouse_y) - prGrid_->GetAbsoluteTop();
+    int step = static_cast<int>(std::floor(x / kPrColWidth));
+    int row = static_cast<int>(std::floor(y / kPrRowHeight));
+    step = std::clamp(step, 0, kPrSteps - 1);
+    row = std::clamp(row, 0, kPrRows - 1);
+
+    MidiNote note;
+    note.pitch = kPrHighNote - row;
+    note.startBeats = step * kPrStepBeats;
+    note.lengthBeats = kPrStepBeats;
+
+    undo_.perform(std::make_unique<AddMidiNoteCommand>(
+        pianoTrack_, pianoClip_, note, "Add note"));
+}
+
 bool App::parseClipId(const Rml::String& element_id, TrackId& track_id, ClipId& clip_id) {
     if (element_id.rfind("clip:", 0) != 0) return false;
     const size_t separator = element_id.find(':', 5);
@@ -579,7 +753,6 @@ void App::ProcessEvent(Rml::Event& event) {
             event.StopPropagation();
         } else if (id.rfind("clip:", 0) == 0) {
             beginClipDrag(element, mouse_x);
-            event.StopPropagation();
         } else if (id.rfind("fader:", 0) == 0) {
             beginFaderDrag(element, mouse_x);
             event.StopPropagation();
@@ -592,6 +765,26 @@ void App::ProcessEvent(Rml::Event& event) {
     } else if (type == "mouseup") {
         if (dragMode_ != DragMode::None) {
             endDrag();
+        }
+    } else if (type == "dblclick") {
+        Rml::Element* current = event.GetCurrentElement();
+        if (!current) return;
+        const Rml::String& id = current->GetId();
+        if (id.rfind("clip:", 0) == 0) {
+            TrackId trackId = 0;
+            ClipId clipId = 0;
+            if (parseClipId(id, trackId, clipId)) {
+                const Clip* clip = project_.findClip(trackId, clipId);
+                if (clip && clip->type == ClipType::Midi) {
+                    openPianoRoll(trackId, clipId);
+                    event.StopPropagation();
+                }
+            }
+        } else if (current == prGrid_) {
+            handleGridDoubleClick(event.GetTargetElement(),
+                                  event.GetParameter<float>("mouse_x", 0.0f),
+                                  event.GetParameter<float>("mouse_y", 0.0f));
+            event.StopPropagation();
         }
     }
 }

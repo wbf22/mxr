@@ -64,7 +64,13 @@ private:
 
     void addTrack();
     void addAudioClip(const std::string& source, const std::string& name, double length_beats);
+    void addMidiClip();
     void removeSelectedClip();
+
+    void openPianoRoll(TrackId track_id, ClipId clip_id);
+    void closePianoRoll();
+    void buildPianoRoll();
+    void handleGridDoubleClick(Rml::Element* target, float mouse_x, float mouse_y);
 
     static bool parseClipId(const Rml::String& element_id, TrackId& track_id, ClipId& clip_id);
     static bool parseFaderId(const Rml::String& element_id, TrackId& track_id);
@@ -83,6 +89,9 @@ private:
     Rml::Element* ruler_ = nullptr;
     Rml::Element* playhead_ = nullptr;
     Rml::Element* rows_ = nullptr;
+    Rml::Element* pianoRoll_ = nullptr;
+    Rml::Element* prKeys_ = nullptr;
+    Rml::Element* prGrid_ = nullptr;
     Rml::DataModelHandle model_handle_;
 
     bool backendReady_ = false;
@@ -96,6 +105,9 @@ private:
     std::uint64_t lastRevision_ = 0;
     TrackId selectedTrack_ = 0;
     ClipId selectedClip_ = 0;
+
+    TrackId pianoTrack_ = 0;
+    ClipId pianoClip_ = 0;
 
     std::vector<Rml::Element*> laneElements_;
     std::vector<FaderRef> faderRefs_;

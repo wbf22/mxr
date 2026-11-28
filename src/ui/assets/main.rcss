@@ -199,10 +199,109 @@ button.primary:hover {
 	border: 2px #ffd166;
 }
 
+.clip.midi {
+	background: #2f7a5e;
+	border: 1px #46b184;
+}
+
+.clip.midi:hover {
+	background: #38916f;
+}
+
+.clip.midi.selected {
+	background: #46b184;
+	border: 2px #ffd166;
+}
+
 #playhead {
 	position: absolute;
 	top: 0;
 	height: 100%;
 	width: 2px;
 	background: #ff5c5c;
+}
+
+.hidden {
+	display: none;
+}
+
+#piano-roll {
+	position: absolute;
+	left: 50%;
+	top: 90px;
+	margin-left: -290px;
+	background: #1b1d27;
+	border: 1px #454b63;
+	padding: 10px;
+	z-index: 10;
+}
+
+#pr-header {
+	display: flex;
+	justify-content: space-between;
+	align-items: center;
+	margin-bottom: 8px;
+}
+
+#pr-title {
+	font-size: 14px;
+	color: #e8e8ee;
+}
+
+#pr-body {
+	display: flex;
+}
+
+#pr-keys {
+	width: 58px;
+	background: #10121a;
+}
+
+.pr-key {
+	height: 15px;
+	background: #d8dae4;
+	border-bottom: 1px #aaadba;
+	color: #333;
+	font-size: 9px;
+	padding-left: 3px;
+}
+
+.pr-key.black {
+	background: #2a2d3a;
+	color: #888;
+}
+
+#pr-grid {
+	position: relative;
+	background: #14161e;
+}
+
+.pr-vline {
+	position: absolute;
+	top: 0;
+	width: 1px;
+	height: 100%;
+	background: #22252f;
+}
+
+.pr-vline.bar {
+	background: #3a3f52;
+}
+
+.pr-hline {
+	position: absolute;
+	left: 0;
+	height: 1px;
+	width: 100%;
+	background: #22252f;
+}
+
+.pr-note {
+	position: absolute;
+	background: #4a68c8;
+	border: 1px #7d95e0;
+}
+
+.pr-note:hover {
+	background: #5b78d8;
 }
