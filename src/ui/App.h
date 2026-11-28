@@ -24,6 +24,12 @@ struct UiModel {
     int redo_depth = 0;
 };
 
+struct FaderRef {
+    TrackId track = 0;
+    Rml::Element* fill = nullptr;
+    Rml::Element* value = nullptr;
+};
+
 class App : public Rml::EventListener {
 public:
     App(Project& project, Engine& engine);
@@ -92,7 +98,7 @@ private:
     ClipId selectedClip_ = 0;
 
     std::vector<Rml::Element*> laneElements_;
-    std::vector<std::pair<TrackId, Rml::Element*>> faderFills_;
+    std::vector<FaderRef> faderRefs_;
     Rml::Element* highlightedLane_ = nullptr;
 
     DragMode dragMode_ = DragMode::None;

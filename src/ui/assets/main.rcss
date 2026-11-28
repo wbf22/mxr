@@ -8,6 +8,10 @@ body {
 	height: 100%;
 }
 
+div {
+	display: block;
+}
+
 #topbar {
 	display: flex;
 	align-items: center;
@@ -124,32 +128,38 @@ button.primary:hover {
 	border-bottom: 1px #23262f;
 }
 
-.track-name {
-	font-size: 13px;
-	color: #cdd2e6;
+.track-top {
+	display: flex;
+	justify-content: space-between;
+	align-items: center;
 	padding: 8px 10px 6px 10px;
 }
 
+.track-name {
+	font-size: 13px;
+	color: #cdd2e6;
+}
+
+.vol-value {
+	font-size: 11px;
+	color: #8b90a6;
+}
+
 .fader {
-	position: relative;
-	width: 140px;
+	width: 150px;
 	height: 14px;
 	margin-left: 10px;
 	background: #2a2d3a;
-	border: 1px #3a3f52;
 }
 
 .fader-fill {
-	position: absolute;
-	top: 0;
-	left: 0;
 	height: 14px;
 	width: 50%;
 	background: #4a68c8;
 }
 
 .fader:hover {
-	border: 1px #5773e0;
+	background: #343849;
 }
 
 .lane {

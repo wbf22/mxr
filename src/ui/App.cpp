@@ -141,7 +141,7 @@ void App::shutdown() {
     timeline_ = ruler_ = playhead_ = rows_ = nullptr;
     dragElement_ = dragLane_ = highlightedLane_ = faderFill_ = nullptr;
     laneElements_.clear();
-    faderFills_.clear();
+    faderRefs_.clear();
     if (rmlReady_) {
         Rml::Shutdown();
         rmlReady_ = false;
@@ -208,14 +208,17 @@ void App::syncModel() {
 void App::syncTrackHeaders() {
     if (dragMode_ == DragMode::Fader) return;
 
-    for (auto& entry : faderFills_) {
-        const Track* track = project_.findTrack(entry.first);
+    for (const FaderRef& ref : faderRefs_) {
+        const Track* track = project_.findTrack(ref.track);
         if (!track) continue;
         const Param* param = project_.params().find(track->volumeParam);
         if (!param) continue;
         const float range = param->range.max - param->range.min;
         const float ratio = range > 0.0f ? (param->value - param->range.min) / range : 0.0f;
-        entry.second->SetProperty("width", std::to_string(static_cast<int>(ratio * 100.0f)) + "%");
+        ref.fill->SetProperty("width", std::to_string(static_cast<int>(ratio * 100.0f)) + "%");
+        if (ref.value) {
+            ref.value->SetInnerRML(std::to_string(static_cast<int>(param->value * 100.0f)) + "%");
+        }
     }
 }
 
@@ -251,7 +254,7 @@ void App::buildRulerTicks() {
 void App::rebuildTimeline() {
     rows_->SetInnerRML("");
     laneElements_.clear();
-    faderFills_.clear();
+    faderRefs_.clear();
     highlightedLane_ = nullptr;
     dragElement_ = nullptr;
     dragLane_ = nullptr;
@@ -260,10 +263,21 @@ void App::rebuildTimeline() {
         Rml::ElementPtr header = document_->CreateElement("div");
         header->SetClass("track-header", true);
 
-        Rml::ElementPtr name = document_->CreateElement("div");
+        Rml::ElementPtr top = document_->CreateElement("div");
+        top->SetClass("track-top", true);
+
+        Rml::ElementPtr name = document_->CreateElement("span");
         name->SetClass("track-name", true);
         name->SetInnerRML(track.name);
-        header->AppendChild(std::move(name));
+        top->AppendChild(std::move(name));
+
+        Rml::ElementPtr value = document_->CreateElement("span");
+        value->SetClass("vol-value", true);
+        value->SetInnerRML("100%");
+        Rml::Element* valueRaw = value.get();
+        top->AppendChild(std::move(value));
+
+        header->AppendChild(std::move(top));
 
         Rml::ElementPtr fader = document_->CreateElement("div");
         fader->SetClass("fader", true);
@@ -275,7 +289,7 @@ void App::rebuildTimeline() {
         fader->AddEventListener("mousedown", this);
         header->AppendChild(std::move(fader));
 
-        faderFills_.emplace_back(track.id, fillRaw);
+        faderRefs_.push_back(FaderRef{track.id, fillRaw, valueRaw});
 
         Rml::ElementPtr row = document_->CreateElement("div");
         row->SetClass("track-row", true);

@@ -113,7 +113,11 @@ cmake -S . -B build -DMXR_BUILD_UI=OFF -DMXR_BUILD_TESTS=OFF
 - Tests live in `tests/` and cover `mxr_core` behavior (commands, undo, params,
   automation math). UI code is not unit-tested.
 - Do **not** add comments unless they explain a non-obvious decision.
-- Run the build and `ctest` before considering a change complete.
+- **Do not build, run, or `ctest` on your own.** The user tests manually
+  (they have the display/ears). Do a build only if a change is likely to have
+  compile errors and you want to catch them cheaply; otherwise leave
+  verification to the user. Prefer reasoning about correctness over running
+  commands, to save tokens.
 
 ## Milestones
 
