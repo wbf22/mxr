@@ -25,6 +25,7 @@ struct UiModel {
     int undo_depth = 0;
     int redo_depth = 0;
     Rml::String plugin_status = "Plugins: -";
+    Rml::String plugin_filter;
 };
 
 struct FaderRef {
@@ -90,6 +91,8 @@ private:
     static bool parseFaderId(const Rml::String& element_id, TrackId& track_id);
     static bool parseInsertId(const Rml::String& element_id, TrackId& track_id,
                               std::uint64_t& slot_id);
+    static bool parseChainId(const Rml::String& element_id, TrackId& track_id,
+                             std::uint64_t& slot_id);
     static Rml::String makeClipId(TrackId track_id, ClipId clip_id);
     static Rml::String makeFaderId(TrackId track_id);
     static Rml::String makeTrackId(TrackId track_id);
