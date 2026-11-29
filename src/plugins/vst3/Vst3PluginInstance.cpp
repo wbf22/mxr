@@ -185,7 +185,9 @@ public:
         processData_.inputEvents = &inputEvents_;
         processData_.outputEvents = &outputEvents_;
 
-        vst::ProcessContext& pc = *processData_.processContext;
+        processData_.processContext = &processContext_;
+        vst::ProcessContext& pc = processContext_;
+        pc = vst::ProcessContext{};
         pc.sampleRate = ctx.sampleRate;
         pc.projectTimeSamples = static_cast<vst::TSamples>(ctx.samplePosition);
         pc.continousTimeSamples = static_cast<vst::TSamples>(ctx.samplePosition);
@@ -220,6 +222,7 @@ private:
     st::IPtr<vst::ConnectionProxy> controllerCP_;
     st::IPtr<ComponentHandler> handler_;
     vst::HostProcessData processData_;
+    vst::ProcessContext processContext_;
     vst::ParameterChanges inputParams_;
     vst::ParameterChanges outputParams_;
     vst::EventList inputEvents_;
