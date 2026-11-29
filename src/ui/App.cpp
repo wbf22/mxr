@@ -857,21 +857,21 @@ void App::buildSlotWindow() {
                 Rml::ElementPtr up = document_->CreateElement("button");
                 up->SetId("chainup:" + base);
                 up->SetInnerRML("^");
-                if (i > 0) up->AddEventListener("mousedown", this);
+                if (i > 0) up->AddEventListener("mouseup", this);
                 else up->SetClass("disabled", true);
                 item->AppendChild(std::move(up));
 
                 Rml::ElementPtr down = document_->CreateElement("button");
                 down->SetId("chaindown:" + base);
                 down->SetInnerRML("v");
-                if (i + 1 < track->inserts.size()) down->AddEventListener("mousedown", this);
+                if (i + 1 < track->inserts.size()) down->AddEventListener("mouseup", this);
                 else down->SetClass("disabled", true);
                 item->AppendChild(std::move(down));
 
                 Rml::ElementPtr remove = document_->CreateElement("button");
                 remove->SetId("chainx:" + base);
                 remove->SetInnerRML("x");
-                remove->AddEventListener("mousedown", this);
+                remove->AddEventListener("mouseup", this);
                 item->AppendChild(std::move(remove));
 
                 swChain_->AppendChild(std::move(item));
@@ -918,7 +918,7 @@ void App::buildBrowserList() {
                               " <span class=\"muted\">(instrument support coming soon)</span>");
         } else {
             item->SetId("browser:" + std::to_string(i));
-            item->AddEventListener("mousedown", this);
+            item->AddEventListener("mouseup", this);
             item->SetInnerRML(info.name + " <span class=\"muted\">" + info.vendor + "</span>");
         }
         swList_->AppendChild(std::move(item));
@@ -1077,26 +1077,6 @@ void App::ProcessEvent(Rml::Event& event) {
                 openSlotWindow(trackId, SlotMode::Plugins, slotId);
             }
             event.StopPropagation();
-        } else if (id.rfind("chainup:", 0) == 0 || id.rfind("chaindown:", 0) == 0 ||
-                   id.rfind("chainx:", 0) == 0) {
-            TrackId trackId = 0;
-            std::uint64_t slotId = 0;
-            if (parseChainId(id, trackId, slotId)) {
-                if (id.rfind("chainup:", 0) == 0) {
-                    movePlugin(trackId, slotId, -1);
-                } else if (id.rfind("chaindown:", 0) == 0) {
-                    movePlugin(trackId, slotId, 1);
-                } else {
-                    removePlugin(trackId, slotId);
-                }
-            }
-            event.StopPropagation();
-        } else if (id.rfind("browser:", 0) == 0) {
-            try {
-                addPluginToTrack(slotTrack_, static_cast<std::size_t>(std::stoull(id.substr(8))));
-            } catch (...) {
-            }
-            event.StopPropagation();
         } else if (id.rfind("track:", 0) == 0) {
             try {
                 selectTrack(std::stoull(id.substr(6)));
@@ -1109,6 +1089,34 @@ void App::ProcessEvent(Rml::Event& event) {
                        event.GetParameter<float>("mouse_y", 0.0f));
         }
     } else if (type == "mouseup") {
+        Rml::Element* element = event.GetCurrentElement();
+        const Rml::String id = element ? element->GetId() : Rml::String();
+
+        if (id.rfind("browser:", 0) == 0) {
+            try {
+                addPluginToTrack(slotTrack_, static_cast<std::size_t>(std::stoull(id.substr(8))));
+            } catch (...) {
+            }
+            event.StopPropagation();
+            return;
+        }
+        if (id.rfind("chainup:", 0) == 0 || id.rfind("chaindown:", 0) == 0 ||
+            id.rfind("chainx:", 0) == 0) {
+            TrackId trackId = 0;
+            std::uint64_t slotId = 0;
+            if (parseChainId(id, trackId, slotId)) {
+                if (id.rfind("chainup:", 0) == 0) {
+                    movePlugin(trackId, slotId, -1);
+                } else if (id.rfind("chaindown:", 0) == 0) {
+                    movePlugin(trackId, slotId, 1);
+                } else {
+                    removePlugin(trackId, slotId);
+                }
+            }
+            event.StopPropagation();
+            return;
+        }
+
         if (dragMode_ != DragMode::None) {
             endDrag();
         }

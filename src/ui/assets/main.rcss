@@ -157,7 +157,7 @@ button.primary:hover {
 
 .add-plugin-row {
 	color: #9aa0b5;
-	border: 1px dashed #454b63;
+	border: 1px #454b63;
 }
 
 .add-plugin-row:hover {
@@ -271,6 +271,12 @@ button.primary:hover {
 	border: 1px #454b63;
 	padding: 10px;
 	z-index: 10;
+}
+
+scrollbarvertical,
+scrollbarhorizontal,
+scrollbarcorner {
+	display: none;
 }
 
 #slot-window {
