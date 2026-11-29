@@ -114,6 +114,55 @@ bool Project::moveClip(ClipId clipId, TrackId targetTrackId, double startBeats) 
     return true;
 }
 
+bool Project::addPlugin(TrackId trackId, const PluginSlot& slot) {
+    Track* track = findTrack(trackId);
+    if (!track) return false;
+    return insertPlugin(trackId, track->inserts.size(), slot);
+}
+
+bool Project::insertPlugin(TrackId trackId, std::size_t index, const PluginSlot& slot) {
+    Track* track = findTrack(trackId);
+    if (!track) return false;
+    if (index > track->inserts.size()) index = track->inserts.size();
+    track->inserts.insert(track->inserts.begin() + static_cast<std::ptrdiff_t>(index), slot);
+    markChanged();
+    return true;
+}
+
+bool Project::removePlugin(TrackId trackId, std::uint64_t slotId) {
+    Track* track = findTrack(trackId);
+    if (!track) return false;
+    auto it = std::find_if(track->inserts.begin(), track->inserts.end(),
+                           [slotId](const PluginSlot& s) { return s.id == slotId; });
+    if (it == track->inserts.end()) return false;
+    track->inserts.erase(it);
+    markChanged();
+    return true;
+}
+
+bool Project::movePlugin(TrackId trackId, std::uint64_t slotId, std::size_t newIndex) {
+    Track* track = findTrack(trackId);
+    if (!track) return false;
+    auto it = std::find_if(track->inserts.begin(), track->inserts.end(),
+                           [slotId](const PluginSlot& s) { return s.id == slotId; });
+    if (it == track->inserts.end()) return false;
+
+    PluginSlot slot = *it;
+    track->inserts.erase(it);
+    if (newIndex > track->inserts.size()) newIndex = track->inserts.size();
+    track->inserts.insert(track->inserts.begin() + static_cast<std::ptrdiff_t>(newIndex), slot);
+    markChanged();
+    return true;
+}
+
+PluginSlot* Project::findPlugin(TrackId trackId, std::uint64_t slotId) {
+    Track* track = findTrack(trackId);
+    if (!track) return nullptr;
+    auto it = std::find_if(track->inserts.begin(), track->inserts.end(),
+                           [slotId](const PluginSlot& s) { return s.id == slotId; });
+    return it == track->inserts.end() ? nullptr : &*it;
+}
+
 bool Project::addMidiNote(TrackId trackId, ClipId clipId, const MidiNote& note) {
     Clip* clip = findClip(trackId, clipId);
     if (!clip) return false;

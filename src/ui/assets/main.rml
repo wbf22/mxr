@@ -31,6 +31,13 @@
 		<div id="track-rows"></div>
 		<div id="playhead"></div>
 	</div>
+	<div id="plugin-browser" class="hidden">
+		<div id="pb-header">
+			<span id="pb-title">Plugins</span>
+			<button data-event-click="close_plugin_browser">Close</button>
+		</div>
+		<div id="pb-list"></div>
+	</div>
 	<div id="piano-roll" class="hidden">
 		<div id="pr-header">
 			<span id="pr-title">MIDI Editor</span>

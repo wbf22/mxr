@@ -4,12 +4,18 @@
 #include <string>
 
 #include "pluginterfaces/vst/ivstaudioprocessor.h"
+#include "plugins/vst3/Vst3PluginInstance.h"
 #include "public.sdk/source/vst/hosting/module.h"
 
 namespace mxr {
 
+Vst3PluginHost::Vst3PluginHost() = default;
+
+Vst3PluginHost::~Vst3PluginHost() = default;
+
 void Vst3PluginHost::scan() {
     plugins_.clear();
+    modules_.clear();
     std::set<std::string> seen;
 
     for (const std::string& path : VST3::Hosting::Module::getModulePaths()) {
@@ -18,6 +24,7 @@ void Vst3PluginHost::scan() {
         if (!module) continue;
 
         const VST3::Hosting::PluginFactory& factory = module->getFactory();
+        bool hasEffects = false;
         for (const VST3::Hosting::ClassInfo& cls : factory.classInfos()) {
             if (cls.category() != kVstAudioEffectClass) continue;
 
@@ -32,10 +39,22 @@ void Vst3PluginHost::scan() {
             info.format = "VST3";
             info.path = path;
             plugins_.push_back(std::move(info));
+            hasEffects = true;
+        }
+
+        if (hasEffects) {
+            modules_[path] = std::move(module);
         }
     }
 }
 
 const std::vector<PluginInfo>& Vst3PluginHost::plugins() const { return plugins_; }
+
+std::unique_ptr<AudioNode> Vst3PluginHost::createInstance(const PluginInfo& info, double sampleRate,
+                                                          int maxBlockSize) {
+    auto it = modules_.find(info.path);
+    if (it == modules_.end()) return nullptr;
+    return createVst3PluginInstance(it->second, info.uid, sampleRate, maxBlockSize);
+}
 
 } // namespace mxr

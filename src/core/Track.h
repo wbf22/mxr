@@ -31,11 +31,20 @@ struct Clip {
     std::vector<MidiNote> notes;
 };
 
+struct PluginSlot {
+    std::uint64_t id = 0;
+    std::string pluginId;
+    std::string name;
+    std::string path;
+    std::string uid;
+};
+
 struct Track {
     TrackId id = 0;
     std::string name;
     ParamId volumeParam = kInvalidParamId;
     std::vector<Clip> clips;
+    std::vector<PluginSlot> inserts;
 };
 
 } // namespace mxr

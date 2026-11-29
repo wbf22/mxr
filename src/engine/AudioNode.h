@@ -7,6 +7,8 @@ struct ProcessContext {
     int blockSize = 0;
     double positionBeats = 0.0;
     double beatsPerBlock = 0.0;
+    double tempo = 120.0;
+    double samplePosition = 0.0;
     bool playing = false;
 };
 

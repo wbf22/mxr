@@ -1,7 +1,10 @@
 #pragma once
 
+#include <memory>
 #include <string>
 #include <vector>
+
+#include "engine/AudioNode.h"
 
 namespace mxr {
 
@@ -20,6 +23,9 @@ public:
 
     virtual void scan() = 0;
     virtual const std::vector<PluginInfo>& plugins() const = 0;
+
+    virtual std::unique_ptr<AudioNode> createInstance(const PluginInfo& info, double sampleRate,
+                                                      int maxBlockSize) = 0;
 };
 
 } // namespace mxr

@@ -83,6 +83,7 @@ if(MXR_BUILD_PLUGINS)
 
   add_library(mxr_vst3 STATIC
     src/plugins/vst3/Vst3PluginHost.cpp
+    src/plugins/vst3/Vst3PluginInstance.cpp
     ${_vst3_module_src}
   )
   target_link_libraries(mxr_vst3 PUBLIC mxr_core PRIVATE sdk_hosting)

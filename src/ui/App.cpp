@@ -12,11 +12,13 @@
 #include "RmlUi_Backend.h"
 #include "core/commands/AddClipCommand.h"
 #include "core/commands/AddMidiNoteCommand.h"
+#include "core/commands/AddPluginCommand.h"
 #include "core/commands/AddTrackCommand.h"
 #include "core/commands/CompoundCommand.h"
 #include "core/commands/MoveClipCommand.h"
 #include "core/commands/RemoveClipCommand.h"
 #include "core/commands/RemoveMidiNoteCommand.h"
+#include "core/commands/RemovePluginCommand.h"
 #include "core/commands/SetParamCommand.h"
 #include "engine/Engine.h"
 
@@ -75,6 +77,7 @@ App::App(Project& project, Engine& engine)
 #ifdef MXR_HAVE_VST3
     pluginHost_ = std::make_unique<Vst3PluginHost>();
 #endif
+    engine_.setPluginHost(pluginHost_.get());
 }
 
 App::~App() { shutdown(); }
@@ -109,6 +112,7 @@ bool App::init() {
     constructor.Bind("undo_depth", &model_.undo_depth);
     constructor.Bind("redo_depth", &model_.redo_depth);
     constructor.Bind("plugin_status", &model_.plugin_status);
+    constructor.Bind("plugin_filter", &model_.plugin_filter);
 
     constructor.BindEventCallback(
         "toggle_play", [this](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
@@ -155,20 +159,11 @@ bool App::init() {
         "redo", [this](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) { undo_.redo(); });
     constructor.BindEventCallback(
         "scan_plugins", [this](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
-            if (!pluginHost_) {
-                model_.plugin_status = "Plugins: disabled";
-            } else {
-                pluginHost_->scan();
-                const std::vector<PluginInfo>& list = pluginHost_->plugins();
-                std::printf("mxr: found %zu VST3 plugin(s)\n", list.size());
-                for (const PluginInfo& info : list) {
-                    std::printf("  - %s [%s] (%s)\n", info.name.c_str(), info.id.c_str(),
-                                info.vendor.c_str());
-                }
-                std::fflush(stdout);
-                model_.plugin_status = "Plugins: " + std::to_string(list.size());
-            }
-            model_handle_.DirtyVariable("plugin_status");
+            scanPlugins();
+        });
+    constructor.BindEventCallback(
+        "close_slot_window", [this](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
+            closeSlotWindow();
         });
 
     model_handle_ = constructor.GetModelHandle();
@@ -183,6 +178,10 @@ bool App::init() {
     pianoRoll_ = document_->GetElementById("piano-roll");
     prKeys_ = document_->GetElementById("pr-keys");
     prGrid_ = document_->GetElementById("pr-grid");
+    slotWindow_ = document_->GetElementById("slot-window");
+    swTitle_ = document_->GetElementById("sw-title");
+    swChain_ = document_->GetElementById("sw-chain");
+    swList_ = document_->GetElementById("sw-list");
     if (!ruler_ || !playhead_ || !rows_ || !timeline_ || !pianoRoll_ || !prKeys_ || !prGrid_)
         return false;
 
@@ -206,6 +205,8 @@ void App::shutdown() {
     document_ = nullptr;
     timeline_ = ruler_ = playhead_ = rows_ = nullptr;
     pianoRoll_ = prKeys_ = prGrid_ = nullptr;
+    slotWindow_ = swTitle_ = swChain_ = swList_ = nullptr;
+    selectedHeader_ = nullptr;
     dragElement_ = dragLane_ = highlightedLane_ = faderFill_ = nullptr;
     laneElements_.clear();
     faderRefs_.clear();
@@ -233,6 +234,11 @@ void App::frame() {
         engine_.rebuildPlan(project_);
         rebuildTimeline();
         if (pianoClip_ != 0) buildPianoRoll();
+        if (slotMode_ != SlotMode::None) buildSlotWindow();
+    }
+    if (slotMode_ != SlotMode::None && model_.plugin_filter != lastPluginFilter_) {
+        lastPluginFilter_ = model_.plugin_filter;
+        buildBrowserList();
     }
     engine_.syncTrackGains(project_);
     syncTrackHeaders();
@@ -324,12 +330,19 @@ void App::rebuildTimeline() {
     laneElements_.clear();
     faderRefs_.clear();
     highlightedLane_ = nullptr;
+    selectedHeader_ = nullptr;
     dragElement_ = nullptr;
     dragLane_ = nullptr;
 
     for (const Track& track : project_.tracks()) {
         Rml::ElementPtr header = document_->CreateElement("div");
         header->SetClass("track-header", true);
+        header->SetId(makeTrackId(track.id));
+        if (track.id == selectedTrack_) {
+            header->SetClass("selected", true);
+            selectedHeader_ = header.get();
+        }
+        header->AddEventListener("mousedown", this);
 
         Rml::ElementPtr top = document_->CreateElement("div");
         top->SetClass("track-top", true);
@@ -358,6 +371,32 @@ void App::rebuildTimeline() {
         header->AppendChild(std::move(fader));
 
         faderRefs_.push_back(FaderRef{track.id, fillRaw, valueRaw});
+
+        Rml::ElementPtr source = document_->CreateElement("div");
+        source->SetClass("slot-row", true);
+        source->SetClass("source-row", true);
+        source->SetId("source:" + std::to_string(track.id));
+        source->SetInnerRML("<span class=\"slot-tag\">SRC</span> Audio (clips)");
+        source->AddEventListener("mousedown", this);
+        header->AppendChild(std::move(source));
+
+        for (const PluginSlot& slot : track.inserts) {
+            Rml::ElementPtr insert = document_->CreateElement("div");
+            insert->SetClass("slot-row", true);
+            insert->SetClass("insert-row", true);
+            insert->SetId(makeInsertId(track.id, slot.id));
+            insert->SetInnerRML("<span class=\"slot-tag\">FX</span> " + slot.name);
+            insert->AddEventListener("mousedown", this);
+            header->AppendChild(std::move(insert));
+        }
+
+        Rml::ElementPtr add = document_->CreateElement("div");
+        add->SetClass("slot-row", true);
+        add->SetClass("add-plugin-row", true);
+        add->SetId("addplugin:" + std::to_string(track.id));
+        add->SetInnerRML("+ Add plugin");
+        add->AddEventListener("mousedown", this);
+        header->AppendChild(std::move(add));
 
         Rml::ElementPtr row = document_->CreateElement("div");
         row->SetClass("track-row", true);
@@ -735,6 +774,77 @@ void App::handleGridDoubleClick(Rml::Element* target, float mouse_x, float mouse
         pianoTrack_, pianoClip_, note, "Add note"));
 }
 
+void App::scanPlugins() {
+    if (!pluginHost_) {
+        model_.plugin_status = "Plugins: disabled";
+    } else {
+        pluginHost_->scan();
+        scannedPlugins_ = pluginHost_->plugins();
+        std::printf("mxr: found %zu VST3 plugin(s)\n", scannedPlugins_.size());
+        model_.plugin_status = "Plugins: " + std::to_string(scannedPlugins_.size());
+    }
+    model_handle_.DirtyVariable("plugin_status");
+    buildPluginList();
+    if (pluginBrowser_) pluginBrowser_->SetClass("hidden", false);
+}
+
+void App::buildPluginList() {
+    if (!pbList_) return;
+    pbList_->SetInnerRML("");
+
+    if (scannedPlugins_.empty()) {
+        Rml::ElementPtr empty = document_->CreateElement("div");
+        empty->SetClass("pb-empty", true);
+        empty->SetInnerRML(pluginHost_ ? "No plugins found" : "Plugin hosting disabled");
+        pbList_->AppendChild(std::move(empty));
+        return;
+    }
+
+    for (std::size_t i = 0; i < scannedPlugins_.size(); ++i) {
+        const PluginInfo& info = scannedPlugins_[i];
+        Rml::ElementPtr item = document_->CreateElement("div");
+        item->SetClass("plugin-item", true);
+        item->SetId("plugin:" + std::to_string(i));
+        item->SetInnerRML(info.name + " <span class=\"muted\">" + info.vendor + "</span>");
+        item->AddEventListener("mousedown", this);
+        pbList_->AppendChild(std::move(item));
+    }
+}
+
+void App::insertPluginOnSelectedTrack(std::size_t index) {
+    if (index >= scannedPlugins_.size()) return;
+    const TrackId trackId = targetTrack();
+    if (trackId == 0) return;
+
+    const PluginInfo& info = scannedPlugins_[index];
+    PluginSlot slot;
+    slot.id = project_.allocId();
+    slot.pluginId = info.id;
+    slot.name = info.name;
+    slot.path = info.path;
+    slot.uid = info.uid;
+    undo_.perform(std::make_unique<AddPluginCommand>(trackId, std::move(slot), "Add plugin"));
+}
+
+void App::removePlugin(TrackId track_id, std::uint64_t slot_id) {
+    undo_.perform(std::make_unique<RemovePluginCommand>(track_id, slot_id, "Remove plugin"));
+}
+
+void App::selectTrack(TrackId track_id) {
+    if (!project_.findTrack(track_id)) return;
+    if (selectedHeader_) selectedHeader_->SetClass("selected", false);
+    selectedTrack_ = track_id;
+    selectedClip_ = 0;
+    selectedHeader_ = document_ ? document_->GetElementById(makeTrackId(track_id)) : nullptr;
+    if (selectedHeader_) selectedHeader_->SetClass("selected", true);
+}
+
+TrackId App::targetTrack() const {
+    if (project_.findTrack(selectedTrack_)) return selectedTrack_;
+    if (project_.tracks().empty()) return 0;
+    return project_.tracks().front().id;
+}
+
 bool App::parseClipId(const Rml::String& element_id, TrackId& track_id, ClipId& clip_id) {
     if (element_id.rfind("clip:", 0) != 0) return false;
     const size_t separator = element_id.find(':', 5);
@@ -758,12 +868,33 @@ bool App::parseFaderId(const Rml::String& element_id, TrackId& track_id) {
     return true;
 }
 
+bool App::parseInsertId(const Rml::String& element_id, TrackId& track_id, std::uint64_t& slot_id) {
+    if (element_id.rfind("insert:", 0) != 0) return false;
+    const size_t separator = element_id.find(':', 7);
+    if (separator == Rml::String::npos) return false;
+    try {
+        track_id = std::stoull(element_id.substr(7, separator - 7));
+        slot_id = std::stoull(element_id.substr(separator + 1));
+    } catch (...) {
+        return false;
+    }
+    return true;
+}
+
 Rml::String App::makeClipId(TrackId track_id, ClipId clip_id) {
     return "clip:" + std::to_string(track_id) + ":" + std::to_string(clip_id);
 }
 
 Rml::String App::makeFaderId(TrackId track_id) {
     return "fader:" + std::to_string(track_id);
+}
+
+Rml::String App::makeTrackId(TrackId track_id) {
+    return "track:" + std::to_string(track_id);
+}
+
+Rml::String App::makeInsertId(TrackId track_id, std::uint64_t slot_id) {
+    return "insert:" + std::to_string(track_id) + ":" + std::to_string(slot_id);
 }
 
 void App::ProcessEvent(Rml::Event& event) {
@@ -782,6 +913,24 @@ void App::ProcessEvent(Rml::Event& event) {
         } else if (id.rfind("fader:", 0) == 0) {
             beginFaderDrag(element, mouse_x);
             event.StopPropagation();
+        } else if (id.rfind("plugin:", 0) == 0) {
+            try {
+                insertPluginOnSelectedTrack(static_cast<std::size_t>(std::stoull(id.substr(7))));
+            } catch (...) {
+            }
+            event.StopPropagation();
+        } else if (id.rfind("insert:", 0) == 0) {
+            TrackId trackId = 0;
+            std::uint64_t slotId = 0;
+            if (parseInsertId(id, trackId, slotId)) {
+                removePlugin(trackId, slotId);
+            }
+            event.StopPropagation();
+        } else if (id.rfind("track:", 0) == 0) {
+            try {
+                selectTrack(std::stoull(id.substr(6)));
+            } catch (...) {
+            }
         }
     } else if (type == "mousemove") {
         if (dragMode_ != DragMode::None) {

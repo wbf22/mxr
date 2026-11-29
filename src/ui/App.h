@@ -47,6 +47,7 @@ public:
 
 private:
     enum class DragMode { None, Seek, Clip, Fader };
+    enum class SlotMode { None, Source, Plugins };
 
     bool init();
     void shutdown();
@@ -70,6 +71,16 @@ private:
     void addMidiClip();
     void removeSelectedClip();
 
+    void scanPlugins();
+    void openSlotWindow(TrackId track_id, SlotMode mode, std::uint64_t focus_slot = 0);
+    void closeSlotWindow();
+    void buildSlotWindow();
+    void buildBrowserList();
+    void addPluginToTrack(TrackId track_id, std::size_t plugin_index);
+    void removePlugin(TrackId track_id, std::uint64_t slot_id);
+    void movePlugin(TrackId track_id, std::uint64_t slot_id, int delta);
+    void selectTrack(TrackId track_id);
+
     void openPianoRoll(TrackId track_id, ClipId clip_id);
     void closePianoRoll();
     void buildPianoRoll();
@@ -77,8 +88,12 @@ private:
 
     static bool parseClipId(const Rml::String& element_id, TrackId& track_id, ClipId& clip_id);
     static bool parseFaderId(const Rml::String& element_id, TrackId& track_id);
+    static bool parseInsertId(const Rml::String& element_id, TrackId& track_id,
+                              std::uint64_t& slot_id);
     static Rml::String makeClipId(TrackId track_id, ClipId clip_id);
     static Rml::String makeFaderId(TrackId track_id);
+    static Rml::String makeTrackId(TrackId track_id);
+    static Rml::String makeInsertId(TrackId track_id, std::uint64_t slot_id);
 
     Project& project_;
     Engine& engine_;
@@ -96,6 +111,11 @@ private:
     Rml::Element* pianoRoll_ = nullptr;
     Rml::Element* prKeys_ = nullptr;
     Rml::Element* prGrid_ = nullptr;
+    Rml::Element* slotWindow_ = nullptr;
+    Rml::Element* swTitle_ = nullptr;
+    Rml::Element* swChain_ = nullptr;
+    Rml::Element* swList_ = nullptr;
+    Rml::Element* selectedHeader_ = nullptr;
     Rml::DataModelHandle model_handle_;
 
     bool backendReady_ = false;
@@ -109,6 +129,12 @@ private:
     std::uint64_t lastRevision_ = 0;
     TrackId selectedTrack_ = 0;
     ClipId selectedClip_ = 0;
+    std::vector<PluginInfo> scannedPlugins_;
+
+    SlotMode slotMode_ = SlotMode::None;
+    TrackId slotTrack_ = 0;
+    std::uint64_t slotFocus_ = 0;
+    Rml::String lastPluginFilter_;
 
     TrackId pianoTrack_ = 0;
     ClipId pianoClip_ = 0;
