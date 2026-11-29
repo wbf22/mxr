@@ -16,6 +16,7 @@ endif()
 
 option(MXR_BUILD_UI "Build the RmlUi/GLFW application" ON)
 option(MXR_BUILD_TESTS "Build the test suite" ON)
+option(MXR_BUILD_PLUGINS "Build plugin hosting (VST3)" ON)
 
 include(FetchContent)
 set(FETCHCONTENT_QUIET OFF)
@@ -45,6 +46,46 @@ if(MXR_BUILD_TESTS)
   FetchContent_MakeAvailable(doctest)
 
   add_subdirectory(tests)
+endif()
+
+if(MXR_BUILD_PLUGINS)
+  set(SMTG_ENABLE_VST3_PLUGIN_EXAMPLES OFF CACHE BOOL "" FORCE)
+  set(SMTG_ENABLE_VST3_HOSTING_EXAMPLES OFF CACHE BOOL "" FORCE)
+  set(SMTG_ENABLE_VSTGUI_SUPPORT OFF CACHE BOOL "" FORCE)
+  set(SMTG_ADD_VST3_UTILITIES OFF CACHE BOOL "" FORCE)
+  set(SMTG_ENABLE_WAYLAND_SUPPORT OFF CACHE BOOL "" FORCE)
+
+  FetchContent_Declare(
+    vst3sdk
+    GIT_REPOSITORY https://github.com/steinbergmedia/vst3sdk.git
+    GIT_TAG v3.8.1_build_84
+    GIT_SUBMODULES "base;cmake;pluginterfaces;public.sdk"
+    GIT_SUBMODULES_RECURSE FALSE
+    GIT_SHALLOW TRUE
+  )
+  FetchContent_MakeAvailable(vst3sdk)
+
+  # Only the SDK libraries we link should build as part of `all`; not its
+  # hosting/utility example binaries.
+  foreach(_sdk_example sdk validator moduleinfotool editorhost audiohost inspectorapp)
+    if(TARGET ${_sdk_example})
+      set_target_properties(${_sdk_example} PROPERTIES EXCLUDE_FROM_ALL TRUE)
+    endif()
+  endforeach()
+
+  if(WIN32)
+    set(_vst3_module_src ${vst3sdk_SOURCE_DIR}/public.sdk/source/vst/hosting/module_win32.cpp)
+  elseif(APPLE)
+    set(_vst3_module_src ${vst3sdk_SOURCE_DIR}/public.sdk/source/vst/hosting/module_mac.mm)
+  else()
+    set(_vst3_module_src ${vst3sdk_SOURCE_DIR}/public.sdk/source/vst/hosting/module_linux.cpp)
+  endif()
+
+  add_library(mxr_vst3 STATIC
+    src/plugins/vst3/Vst3PluginHost.cpp
+    ${_vst3_module_src}
+  )
+  target_link_libraries(mxr_vst3 PUBLIC mxr_core PRIVATE sdk_hosting)
 endif()
 
 if(MXR_BUILD_UI)
@@ -100,4 +141,9 @@ if(MXR_BUILD_UI)
     MXR_FONT_DIR="${rmlui_SOURCE_DIR}/Samples/assets"
   )
   target_link_libraries(mxr PRIVATE mxr_core RmlUi::RmlUi glfw ${CMAKE_DL_LIBS})
+
+  if(MXR_BUILD_PLUGINS)
+    target_compile_definitions(mxr PRIVATE MXR_HAVE_VST3=1)
+    target_link_libraries(mxr PRIVATE mxr_vst3)
+  endif()
 endif()

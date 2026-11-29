@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -9,6 +10,7 @@
 #include "core/Param.h"
 #include "core/Project.h"
 #include "core/UndoStack.h"
+#include "engine/PluginHost.h"
 
 namespace mxr {
 
@@ -22,6 +24,7 @@ struct UiModel {
     float tempo = 120.0f;
     int undo_depth = 0;
     int redo_depth = 0;
+    Rml::String plugin_status = "Plugins: -";
 };
 
 struct FaderRef {
@@ -80,6 +83,7 @@ private:
     Project& project_;
     Engine& engine_;
     UndoStack undo_;
+    std::unique_ptr<PluginHost> pluginHost_;
 
     UiModel model_;
 

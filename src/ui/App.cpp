@@ -20,6 +20,10 @@
 #include "core/commands/SetParamCommand.h"
 #include "engine/Engine.h"
 
+#ifdef MXR_HAVE_VST3
+#include "plugins/vst3/Vst3PluginHost.h"
+#endif
+
 namespace mxr {
 namespace {
 
@@ -67,7 +71,11 @@ double snap(double beats) {
 } // namespace
 
 App::App(Project& project, Engine& engine)
-    : project_(project), engine_(engine), undo_(project) {}
+    : project_(project), engine_(engine), undo_(project) {
+#ifdef MXR_HAVE_VST3
+    pluginHost_ = std::make_unique<Vst3PluginHost>();
+#endif
+}
 
 App::~App() { shutdown(); }
 
@@ -100,6 +108,7 @@ bool App::init() {
     constructor.Bind("tempo", &model_.tempo);
     constructor.Bind("undo_depth", &model_.undo_depth);
     constructor.Bind("redo_depth", &model_.redo_depth);
+    constructor.Bind("plugin_status", &model_.plugin_status);
 
     constructor.BindEventCallback(
         "toggle_play", [this](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
@@ -144,6 +153,23 @@ bool App::init() {
         "undo", [this](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) { undo_.undo(); });
     constructor.BindEventCallback(
         "redo", [this](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) { undo_.redo(); });
+    constructor.BindEventCallback(
+        "scan_plugins", [this](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
+            if (!pluginHost_) {
+                model_.plugin_status = "Plugins: disabled";
+            } else {
+                pluginHost_->scan();
+                const std::vector<PluginInfo>& list = pluginHost_->plugins();
+                std::printf("mxr: found %zu VST3 plugin(s)\n", list.size());
+                for (const PluginInfo& info : list) {
+                    std::printf("  - %s [%s] (%s)\n", info.name.c_str(), info.id.c_str(),
+                                info.vendor.c_str());
+                }
+                std::fflush(stdout);
+                model_.plugin_status = "Plugins: " + std::to_string(list.size());
+            }
+            model_handle_.DirtyVariable("plugin_status");
+        });
 
     model_handle_ = constructor.GetModelHandle();
 

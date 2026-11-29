@@ -57,12 +57,35 @@ automation.
   float buffers upfront by `AssetLibrary` (`ma_decoder`), so the callback
   only copies samples.
 
+## Plugin hosting
+
+- Plugin SDK types must not cross into `core/` or `engine/` public headers.
+  `engine/PluginHost.h` is the only abstraction; the VST3 implementation lives
+  in `src/plugins/vst3/` and is linked in as a separate `mxr_vst3` target
+  (`MXR_BUILD_PLUGINS`, default ON). The SDK is fetched with `FetchContent`.
+- Scanning/enumeration loads plugin bundles on the control thread. A plugin
+  instance is **stateful and long-lived**, unlike the immutable `RenderPlan`
+  (clip data is baked per revision; a reverb tail cannot be). So instances are
+  owned by the engine and stay put; a plan only references *which* insert slots
+  exist (stable pointers), never their DSP state.
+- Processing runs on the audio thread via the existing `AudioNode` interface
+  (`prepare` / `process(ProcessContext, float* const*, channels, frames)`),
+  which already matches VST3's deinterleaved buffer model. This needs the
+  render loop restructured from "sum straight into the interleaved output" to
+  per-track deinterleaved scratch buffers: `sources -> insert chain ->
+  fader/pan -> master`. Scratch buffers are preallocated for the max block
+  size; the callback never allocates.
+- Parameter edits (control thread) and audio (audio thread) communicate through
+  lock-free queues; plugin parameters are surfaced as `Param`s (normalized
+  0..1) so automation works unchanged.
+
 ## Layout
 
 ```
 src/core/        model, parameters, commands, undo  (no UI, no audio device)
 src/core/commands/  concrete Command implementations
 src/engine/      miniaudio device, AudioNode graph, rendering (no UI)
+src/plugins/     PluginHost backends (VST3); SDK types confined here
 src/ui/          RmlUi/GLFW application shell, .rml/.rcss assets
 tests/           doctest unit tests for the headless core
 third_party/     vendored single-header libraries (miniaudio.h)
@@ -106,6 +129,12 @@ Configure without the UI or tests if a dependency is unavailable:
 cmake -S . -B build -DMXR_BUILD_UI=OFF -DMXR_BUILD_TESTS=OFF
 ```
 
+Plugin hosting (`MXR_BUILD_PLUGINS`, ON) fetches the Steinberg VST3 SDK via
+`FetchContent` (git, with submodules), so the first configure needs network.
+Disable it with `-DMXR_BUILD_PLUGINS=OFF` for a lean build; `mxr_core` and the
+tests do not depend on it. The SDK is GPLv3-or-proprietary dual licensed; `mxr`
+uses it under GPLv3.
+
 ## Conventions
 
 - Namespace everything under `mxr`.
@@ -133,4 +162,8 @@ cmake -S . -B build -DMXR_BUILD_UI=OFF -DMXR_BUILD_TESTS=OFF
 5. MIDI recording, piano roll, quantization.
 6. Audio recording and editing (cut, fades, move, copy, duplicate).
 7. Plugin hosting (`PluginHost` abstraction, then a VST3 backend).
+   *(in progress: `PluginHost` abstraction + `mxr_vst3` VST3 backend that scans
+   bundles and enumerates `kVstAudioEffectClass` classes; instantiation and
+   audio processing next, which requires the per-track deinterleaved render
+   loop described above)*
 8. Project save/load (JSON).
