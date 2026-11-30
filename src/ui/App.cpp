@@ -46,7 +46,6 @@ namespace {
 
 constexpr const char* kAssetDir = MXR_ASSET_DIR;
 constexpr const char* kFontDir = MXR_FONT_DIR;
-constexpr double kTimelineBeats = 32.0;
 constexpr double kSnapBeats = 0.25;
 
 constexpr int kPrLowNote = 48;   // C3
@@ -309,9 +308,12 @@ bool App::init() {
     if (!document_) return false;
 
     ruler_ = document_->GetElementById("ruler");
+    rulerClip_ = document_->GetElementById("ruler-clip");
     playhead_ = document_->GetElementById("playhead");
     rows_ = document_->GetElementById("track-rows");
     timeline_ = document_->GetElementById("timeline");
+    timelineHScroll_ = document_->GetElementById("timeline-hscroll");
+    timelineThumb_ = document_->GetElementById("timeline-thumb");
     pianoRoll_ = document_->GetElementById("piano-roll");
     prKeys_ = document_->GetElementById("pr-keys");
     prGrid_ = document_->GetElementById("pr-grid");
@@ -335,6 +337,9 @@ bool App::init() {
         return false;
 
     ruler_->AddEventListener("mousedown", this);
+    if (timeline_) timeline_->AddEventListener("mousescroll", this);
+    if (timelineThumb_) timelineThumb_->AddEventListener("mousedown", this);
+    if (timelineHScroll_) timelineHScroll_->AddEventListener("mousedown", this);
     prGrid_->AddEventListener("dblclick", this);
     prGrid_->AddEventListener("mousedown", this);
     if (prScroll_) prScroll_->AddEventListener("mousescroll", this);
@@ -426,6 +431,14 @@ void App::frame() {
     }
     if (recording_ && !project_.transport().playing.load()) stopRecording();
     pollMidiInput();
+    updateTimelineExtent();
+
+    const double viewport = rulerClip_ ? rulerClip_->GetClientWidth() : 0.0;
+    if (std::fabs(viewport - lastViewportWidth_) > 0.5) {
+        lastViewportWidth_ = viewport;
+        refreshTimelineWidth();
+    }
+    if (project_.transport().playing.load()) followPlayhead();
     updateRecordingPreview();
 
     engine_.setArmedTrack(recording_ ? recordingTrack_ : selectedTrack_);
@@ -567,14 +580,14 @@ void App::buildRulerTicks() {
     for (std::size_t i = 0; i < signatures.size(); ++i) {
         const double segmentStart = std::max(0.0, signatures[i].positionBeats);
         const double segmentEnd =
-            (i + 1 < signatures.size()) ? signatures[i + 1].positionBeats : kTimelineBeats;
-        if (segmentStart >= kTimelineBeats) break;
+            (i + 1 < signatures.size()) ? signatures[i + 1].positionBeats : timelineBeats_;
+        if (segmentStart >= timelineBeats_) break;
 
         const double barBeats = static_cast<double>(signatures[i].numerator) * 4.0 /
                                 static_cast<double>(signatures[i].denominator);
         if (barBeats <= 0.0) continue;
 
-        const double visibleEnd = std::min(segmentEnd, kTimelineBeats);
+        const double visibleEnd = std::min(segmentEnd, timelineBeats_);
         for (double beat = segmentStart; beat < visibleEnd - 1e-6; beat += barBeats) {
             barPositions.push_back(beat);
 
@@ -593,7 +606,7 @@ void App::buildRulerTicks() {
         }
     }
 
-    for (int beat = 0; beat <= static_cast<int>(kTimelineBeats); ++beat) {
+    for (int beat = 0; beat <= static_cast<int>(timelineBeats_); ++beat) {
         bool isBar = false;
         for (double bar : barPositions) {
             if (std::fabs(bar - beat) < 1e-6) {
@@ -608,11 +621,16 @@ void App::buildRulerTicks() {
         tick->SetProperty("left", px(beatToX(beat)));
         ruler_->AppendChild(std::move(tick));
     }
+
+    refreshTimelineWidth();
 }
 
 void App::rebuildTimeline() {
     rows_->SetInnerRML("");
     laneElements_.clear();
+    laneViewports_.clear();
+    recordingClipElement_ = nullptr;
+    recordingActiveElements_.clear();
     faderRefs_.clear();
     highlightedLane_ = nullptr;
     selectedHeader_ = nullptr;
@@ -716,7 +734,14 @@ void App::rebuildTimeline() {
 
         Rml::ElementPtr lane = document_->CreateElement("div");
         lane->SetClass("lane", true);
-        Rml::Element* laneRaw = lane.get();
+        Rml::Element* laneViewportRaw = lane.get();
+
+        Rml::ElementPtr laneContent = document_->CreateElement("div");
+        laneContent->SetClass("lane-content", true);
+        Rml::Element* laneRaw = laneContent.get();
+        if (timelineContentWidth_ > 0.0) {
+            laneRaw->SetProperty("width", px(timelineContentWidth_));
+        }
 
         for (const Clip& clip : track.clips) {
             Rml::ElementPtr element = document_->CreateElement("div");
@@ -763,9 +788,11 @@ void App::rebuildTimeline() {
             laneRaw->AppendChild(std::move(element));
         }
 
+        lane->AppendChild(std::move(laneContent));
         row->AppendChild(std::move(lane));
         rows_->AppendChild(std::move(row));
         laneElements_.push_back(laneRaw);
+        laneViewports_.push_back(laneViewportRaw);
     }
 
     Rml::ElementPtr addTrack = document_->CreateElement("div");
@@ -774,6 +801,10 @@ void App::rebuildTimeline() {
     addTrack->SetInnerRML("+ New Track");
     addTrack->AddEventListener("mousedown", this);
     rows_->AppendChild(std::move(addTrack));
+
+    if (recording_) ensureRecordingPreview();
+    applyTimelineScroll();
+    refreshTimelineWidth();
 
     lastRevision_ = project_.revision();
 }
@@ -788,10 +819,123 @@ void App::updatePlayhead() {
     }
 }
 
+void App::applyTimelineScroll() {
+    const float scroll = static_cast<float>(timelineScrollX_);
+    if (rulerClip_) rulerClip_->SetScrollLeft(scroll);
+    for (Rml::Element* lane : laneViewports_) lane->SetScrollLeft(scroll);
+    updateTimelineScrollbar();
+}
+
+double App::maxTimelineScroll() const {
+    const double viewport = rulerClip_ ? rulerClip_->GetClientWidth() : 0.0;
+    return std::max(0.0, timelineContentWidth_ - viewport);
+}
+
+void App::scrollTimelineBy(double delta) {
+    const double next = std::clamp(timelineScrollX_ + delta, 0.0, maxTimelineScroll());
+    if (next != timelineScrollX_) {
+        timelineScrollX_ = next;
+        applyTimelineScroll();
+    }
+}
+
+void App::refreshTimelineWidth() {
+    double viewport = rulerClip_ ? rulerClip_->GetClientWidth() : 0.0;
+    if (viewport <= 0.0 && timeline_) {
+        viewport = std::max(0.0, timeline_->GetClientWidth() - 170.0 * uiScale_);
+    }
+    timelineContentWidth_ = std::max(beatToX(timelineBeats_), viewport);
+    if (ruler_) ruler_->SetProperty("width", px(timelineContentWidth_));
+    for (Rml::Element* lane : laneElements_) {
+        lane->SetProperty("width", px(timelineContentWidth_));
+    }
+    timelineScrollX_ = std::clamp(timelineScrollX_, 0.0, maxTimelineScroll());
+    applyTimelineScroll();
+}
+
+void App::updateTimelineExtent() {
+    double maxEnd = 0.0;
+    for (const Track& track : project_.tracks()) {
+        for (const Clip& clip : track.clips) {
+            maxEnd = std::max(maxEnd, clip.startBeats + clip.lengthBeats);
+        }
+    }
+    if (recording_) {
+        maxEnd = std::max(maxEnd, project_.transport().positionBeats.load());
+    }
+
+    const double needed = std::ceil(std::max(32.0, maxEnd + 8.0) / 4.0) * 4.0;
+    if (std::fabs(needed - timelineBeats_) > 1e-6) {
+        timelineBeats_ = needed;
+        buildRulerTicks();
+        refreshTimelineWidth();
+    }
+}
+
+void App::followPlayhead() {
+    if (!rulerClip_) return;
+    const double viewport = rulerClip_->GetClientWidth();
+    if (viewport <= 0.0) return;
+
+    const double position = beatToX(project_.transport().positionBeats.load());
+    const double margin = 60.0 * uiScale_;
+    double next = timelineScrollX_;
+    if (position - timelineScrollX_ > viewport - margin) {
+        next = position - viewport + margin;
+    } else if (position < timelineScrollX_) {
+        next = position;
+    } else {
+        return;
+    }
+
+    next = std::clamp(next, 0.0, maxTimelineScroll());
+    if (next != timelineScrollX_) {
+        timelineScrollX_ = next;
+        applyTimelineScroll();
+    }
+}
+
+void App::updateTimelineScrollbar() {
+    if (!timelineHScroll_ || !timelineThumb_) return;
+
+    const double viewport = rulerClip_ ? rulerClip_->GetClientWidth() : 0.0;
+    const double track = timelineHScroll_->GetClientWidth();
+    if (track <= 0.0 || timelineContentWidth_ <= viewport + 0.5) {
+        timelineHScroll_->SetClass("hidden", true);
+        return;
+    }
+
+    timelineHScroll_->SetClass("hidden", false);
+    const double thumbWidth =
+        std::max(28.0 * uiScale_, track * viewport / timelineContentWidth_);
+    const double range = std::max(1.0, track - thumbWidth);
+    const double maxScroll = maxTimelineScroll();
+    const double left = maxScroll > 0.0 ? (timelineScrollX_ / maxScroll) * range : 0.0;
+    timelineThumb_->SetProperty("width", px(thumbWidth));
+    timelineThumb_->SetProperty("left", px(left));
+}
+
+void App::beginTimelineScrollDrag(float mouse_x) {
+    dragMode_ = DragMode::TimelineScroll;
+    timelineScrollGrabX_ = mouse_x;
+    timelineScrollAtGrab_ = timelineScrollX_;
+}
+
+void App::updateTimelineScrollDrag(float mouse_x) {
+    if (!timelineHScroll_ || !timelineThumb_) return;
+    const double track = timelineHScroll_->GetClientWidth();
+    const double thumbWidth = timelineThumb_->GetClientWidth();
+    const double range = std::max(1.0, track - thumbWidth);
+    const double maxScroll = maxTimelineScroll();
+    const double delta = (mouse_x - timelineScrollGrabX_) * (maxScroll / range);
+    timelineScrollX_ = std::clamp(timelineScrollAtGrab_ + delta, 0.0, maxScroll);
+    applyTimelineScroll();
+}
+
 void App::beginSeek(float mouse_x, bool snapToGrid) {
     const double left = ruler_->GetAbsoluteLeft();
-    double beat = std::clamp(xToBeat(mouse_x - left), 0.0, kTimelineBeats);
-    if (snapToGrid) beat = std::clamp(snap(beat), 0.0, kTimelineBeats);
+    double beat = std::clamp(xToBeat(mouse_x - left), 0.0, timelineBeats_);
+    if (snapToGrid) beat = std::clamp(snap(beat), 0.0, timelineBeats_);
     project_.transport().positionBeats.store(beat);
     dragMode_ = DragMode::Seek;
     lastPlayheadLeft_ = -1.0f;
@@ -862,8 +1006,8 @@ void App::updateFader(float mouse_x) {
 void App::updateDrag(float mouse_x, float mouse_y, bool snapSeek) {
     if (dragMode_ == DragMode::Seek) {
         const double left = ruler_->GetAbsoluteLeft();
-        double beat = std::clamp(xToBeat(mouse_x - left), 0.0, kTimelineBeats);
-        if (snapSeek) beat = std::clamp(snap(beat), 0.0, kTimelineBeats);
+        double beat = std::clamp(xToBeat(mouse_x - left), 0.0, timelineBeats_);
+        if (snapSeek) beat = std::clamp(snap(beat), 0.0, timelineBeats_);
         project_.transport().positionBeats.store(beat);
         lastPlayheadLeft_ = -1.0f;
         return;
@@ -878,7 +1022,7 @@ void App::updateDrag(float mouse_x, float mouse_y, bool snapSeek) {
 
     const double laneLeft = dragLane_ ? dragLane_->GetAbsoluteLeft() : 0.0;
     double beat = xToBeat(mouse_x - laneLeft) - dragGrabBeats_;
-    beat = std::clamp(snap(beat), 0.0, kTimelineBeats);
+    beat = std::clamp(snap(beat), 0.0, timelineBeats_);
     dragPendingStart_ = beat;
     dragElement_->SetProperty("left", px(beatToX(beat)));
 
@@ -972,7 +1116,7 @@ void App::addAudioClip(const std::string& source, const std::string& name, doubl
     Clip clip;
     clip.name = name;
     clip.source = source;
-    clip.startBeats = std::clamp(snap(project_.transport().positionBeats.load()), 0.0, kTimelineBeats);
+    clip.startBeats = std::clamp(snap(project_.transport().positionBeats.load()), 0.0, timelineBeats_);
     clip.lengthBeats = lengthBeats;
 
     auto command = std::make_unique<AddClipCommand>(trackId, clip, "Add clip");
@@ -1005,7 +1149,7 @@ void App::addMidiClip() {
     Clip clip;
     clip.type = ClipType::Midi;
     clip.name = "MIDI";
-    clip.startBeats = std::clamp(snap(project_.transport().positionBeats.load()), 0.0, kTimelineBeats);
+    clip.startBeats = std::clamp(snap(project_.transport().positionBeats.load()), 0.0, timelineBeats_);
     clip.lengthBeats = 4.0;
 
     auto command = std::make_unique<AddClipCommand>(trackId, clip, "Add MIDI clip");
@@ -1740,7 +1884,7 @@ void App::startRecording(TrackId track_id) {
     recording_ = true;
     recordingTrack_ = track_id;
     recordingStartBeat_ =
-        std::clamp(snap(project_.transport().positionBeats.load()), 0.0, kTimelineBeats);
+        std::clamp(snap(project_.transport().positionBeats.load()), 0.0, timelineBeats_);
     recordingNotes_.clear();
     activeNotes_.clear();
 
@@ -1756,22 +1900,27 @@ void App::startRecording(TrackId track_id) {
     }
 
     recordingActiveElements_.clear();
+    ensureRecordingPreview();
+}
 
-    if (Rml::Element* lane = laneForTrack(track_id)) {
-        Rml::ElementPtr preview = document_->CreateElement("div");
-        preview->SetClass("clip", true);
-        preview->SetClass("midi", true);
-        preview->SetClass("recording", true);
-        Rml::Element* previewRaw = preview.get();
+void App::ensureRecordingPreview() {
+    if (!recording_ || recordingClipElement_) return;
+    Rml::Element* lane = laneForTrack(recordingTrack_);
+    if (!lane) return;
 
-        Rml::ElementPtr label = document_->CreateElement("span");
-        label->SetClass("clip-label", true);
-        label->SetInnerRML("REC");
-        previewRaw->AppendChild(std::move(label));
+    Rml::ElementPtr preview = document_->CreateElement("div");
+    preview->SetClass("clip", true);
+    preview->SetClass("midi", true);
+    preview->SetClass("recording", true);
+    Rml::Element* previewRaw = preview.get();
 
-        recordingClipElement_ = previewRaw;
-        lane->AppendChild(std::move(preview));
-    }
+    Rml::ElementPtr label = document_->CreateElement("span");
+    label->SetClass("clip-label", true);
+    label->SetInnerRML("REC");
+    previewRaw->AppendChild(std::move(label));
+
+    recordingClipElement_ = previewRaw;
+    lane->AppendChild(std::move(preview));
 }
 
 Rml::Element* App::appendRecordingNote(int pitch, double start_beat, double length_beats) {
@@ -2023,7 +2172,7 @@ const std::vector<float>& App::peaksForSource(const std::string& source) {
 void App::updateRecordingPreview() {
     if (!recording_ || !recordingClipElement_) return;
     const double position =
-        std::clamp(project_.transport().positionBeats.load(), 0.0, kTimelineBeats);
+        std::clamp(project_.transport().positionBeats.load(), 0.0, timelineBeats_);
     const double length = std::max(0.1, position - recordingStartBeat_);
     recordingClipElement_->SetProperty("left", px(beatToX(recordingStartBeat_)));
     recordingClipElement_->SetProperty(
@@ -2116,10 +2265,14 @@ void App::ProcessEvent(Rml::Event& event) {
     const Rml::String& type = event.GetType();
 
     if (type == "mousescroll") {
-        if (prScroll_) {
-            const float dx = event.GetParameter<float>("wheel_delta_x", 0.0f);
-            const float dy = event.GetParameter<float>("wheel_delta_y", 0.0f);
-            const float delta = dx != 0.0f ? dx : dy;
+        Rml::Element* current = event.GetCurrentElement();
+        const float dx = event.GetParameter<float>("wheel_delta_x", 0.0f);
+        const float dy = event.GetParameter<float>("wheel_delta_y", 0.0f);
+        const float delta = dx != 0.0f ? dx : dy;
+        if (current == timeline_) {
+            scrollTimelineBy(-static_cast<double>(delta) * 64.0 * uiScale_);
+            event.StopPropagation();
+        } else if (prScroll_) {
             const float target = prScroll_->GetScrollLeft() - delta * 64.0f;
             prScroll_->SetScrollLeft(std::max(0.0f, target));
             event.StopPropagation();
@@ -2189,6 +2342,26 @@ void App::ProcessEvent(Rml::Event& event) {
             return;
         }
         if (id.rfind("ctx:", 0) != 0) hideContextMenu();
+        if (id == "timeline-thumb") {
+            beginTimelineScrollDrag(mouse_x);
+            event.StopPropagation();
+            return;
+        }
+        if (id == "timeline-hscroll") {
+            if (timelineHScroll_) {
+                const float left = timelineHScroll_->GetAbsoluteLeft();
+                const float width = timelineHScroll_->GetClientWidth();
+                if (width > 0.0f) {
+                    const double ratio =
+                        std::clamp(static_cast<double>((mouse_x - left) / width), 0.0, 1.0);
+                    timelineScrollX_ = ratio * maxTimelineScroll();
+                    applyTimelineScroll();
+                }
+            }
+            beginTimelineScrollDrag(mouse_x);
+            event.StopPropagation();
+            return;
+        }
         if (id.rfind("notel:", 0) == 0) {
             beginNoteDrag(id, mouse_x, mouse_y, 1);
             event.StopPropagation();
@@ -2285,6 +2458,9 @@ void App::ProcessEvent(Rml::Event& event) {
             updateNoteDrag(move_x, move_y);
         } else if (dragMode_ == DragMode::SelectBox) {
             updateBoxSelect(move_x, move_y);
+        } else if (dragMode_ == DragMode::TimelineScroll) {
+            updateTimelineScrollDrag(move_x);
+            event.StopPropagation();
         } else if (dragMode_ != DragMode::None) {
             const bool alt = event.GetParameter<int>("alt_key", 0) != 0;
             updateDrag(move_x, move_y, !alt);

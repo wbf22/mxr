@@ -98,9 +98,13 @@ button.primary:hover {
 	border-bottom: 1dp #2a2d3a;
 }
 
+#ruler-clip {
+	flex: 1;
+	overflow: hidden;
+}
+
 #ruler {
 	position: relative;
-	flex: 1;
 	height: 28dp;
 	background: #191b24;
 	border-bottom: 1dp #2a2d3a;
@@ -249,8 +253,14 @@ button.primary:hover {
 	position: relative;
 	flex: 1;
 	height: 64dp;
+	overflow: hidden;
 	background: #161821;
 	border-bottom: 1dp #23262f;
+}
+
+.lane-content {
+	position: relative;
+	height: 100%;
 }
 
 .lane.drop {
@@ -336,6 +346,27 @@ button.primary:hover {
 	height: 100%;
 	width: 2dp;
 	background: #ff5c5c;
+}
+
+#timeline-hscroll {
+	position: absolute;
+	left: 170dp;
+	right: 0;
+	bottom: 0;
+	height: 12dp;
+	background: #10121a;
+}
+
+#timeline-thumb {
+	position: absolute;
+	top: 2dp;
+	height: 8dp;
+	background: #3a4060;
+	border-radius: 4dp;
+}
+
+#timeline-thumb:hover {
+	background: #4a5065;
 }
 
 .hidden {

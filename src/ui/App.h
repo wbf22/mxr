@@ -61,7 +61,8 @@ private:
         MidiMove,
         MidiResizeLeft,
         MidiResizeRight,
-        SelectBox
+        SelectBox,
+        TimelineScroll
     };
     enum class SlotMode { None, Source, Plugins };
 
@@ -74,6 +75,16 @@ private:
     void buildRulerTicks();
     void rebuildTimeline();
     void updatePlayhead();
+
+    void applyTimelineScroll();
+    void scrollTimelineBy(double delta);
+    void refreshTimelineWidth();
+    void updateTimelineExtent();
+    void updateTimelineScrollbar();
+    void followPlayhead();
+    double maxTimelineScroll() const;
+    void beginTimelineScrollDrag(float mouse_x);
+    void updateTimelineScrollDrag(float mouse_x);
 
     void applyTimeSignatureFromUi();
     void syncTimeSignatureControls();
@@ -108,6 +119,7 @@ private:
 
     void toggleRecord(TrackId track_id);
     void startRecording(TrackId track_id);
+    void ensureRecordingPreview();
     void stopRecording();
     void pollMidiInput();
     void recordMidiEvent(const MidiEvent& event);
@@ -167,8 +179,11 @@ private:
     Rml::ElementDocument* document_ = nullptr;
     Rml::Element* timeline_ = nullptr;
     Rml::Element* ruler_ = nullptr;
+    Rml::Element* rulerClip_ = nullptr;
     Rml::Element* playhead_ = nullptr;
     Rml::Element* rows_ = nullptr;
+    Rml::Element* timelineHScroll_ = nullptr;
+    Rml::Element* timelineThumb_ = nullptr;
     Rml::Element* pianoRoll_ = nullptr;
     Rml::Element* prKeys_ = nullptr;
     Rml::Element* prGrid_ = nullptr;
@@ -212,6 +227,12 @@ private:
     double prRowHeight_ = 15.0;
     double prPixelsPerBeat_ = 120.0;
     double timelineBeats_ = 32.0;
+    double timelineScrollX_ = 0.0;
+    double timelineContentWidth_ = 0.0;
+    double lastViewportWidth_ = -1.0;
+    double timelineScrollAtGrab_ = 0.0;
+    float timelineScrollGrabX_ = 0.0f;
+    std::vector<Rml::Element*> laneViewports_;
 
     std::uint64_t lastRevision_ = 0;
     TrackId selectedTrack_ = 0;
