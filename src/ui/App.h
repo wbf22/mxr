@@ -79,6 +79,10 @@ private:
     void applyTimeSignatureFromUi();
     void syncTimeSignatureControls();
 
+    double beatToX(double beats) const;
+    double xToBeat(double x) const;
+    void commitPendingTempo();
+
     void beginSeek(float mouse_x, bool snap);
     void beginClipDrag(Rml::Element* element, float mouse_x);
     void beginFaderDrag(Rml::Element* element, float mouse_x);
@@ -203,8 +207,11 @@ private:
     bool lastPlaying_ = false;
     float lastPlayheadLeft_ = -1.0f;
 
-    double pixelsPerBeat_ = 40.0;
+    double pixelsPerSecond_ = 80.0;
     double timelineBeats_ = 32.0;
+
+    bool tempoPending_ = false;
+    double pendingTempo_ = 120.0;
 
     std::uint64_t lastRevision_ = 0;
     TrackId selectedTrack_ = 0;

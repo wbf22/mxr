@@ -9,7 +9,7 @@
 		<span class="pos">{{position_text}}</span>
 		<span class="muted">{{sample_rate}} Hz</span>
 		<label class="tempo-label">Tempo</label>
-		<input class="range" type="range" min="20" max="300" data-value="tempo"/>
+		<input class="range" type="range" min="20" max="300" data-value="tempo" data-event-change="tempo_changed"/>
 		<span class="muted">{{tempo}} BPM</span>
 		<label class="tempo-label">Time</label>
 		<select id="ts-num" class="ts-select" data-event-change="time_sig_changed">

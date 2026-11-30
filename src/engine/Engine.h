@@ -13,6 +13,7 @@
 #include "engine/MidiInput.h"
 #include "engine/PluginHost.h"
 #include "engine/SpscQueue.h"
+#include "core/TempoMap.h"
 #include "core/Track.h"
 
 struct ma_device;
@@ -46,6 +47,7 @@ struct RenderTrack {
 
 struct RenderPlan {
     std::vector<std::unique_ptr<RenderTrack>> tracks;
+    std::vector<TempoChange> tempoMap;
 };
 
 class Engine {
@@ -102,10 +104,11 @@ private:
     static constexpr int kScratchFrames = 4096;
 
     void render(float* interleaved, int channels, int frames);
-    void renderTrackSources(const RenderTrack& track, double segmentStartFrame, int frames,
-                            double framesPerBeat, float* const* scratch, bool synthMidi);
-    void renderInstrumentMidi(const RenderTrack& track, double segmentStartFrame, int frames,
-                              double framesPerBeat, const ProcessContext& ctx);
+    void renderTrackSources(const RenderTrack& track, const std::vector<TempoChange>& tempoMap,
+                            double segmentStartSeconds, int frames, float* const* scratch,
+                            bool synthMidi);
+    void renderInstrumentMidi(const RenderTrack& track, const std::vector<TempoChange>& tempoMap,
+                              double segmentStartSeconds, int frames, const ProcessContext& ctx);
     void renderIdle(float* interleaved, int channels, int frames);
     void flushNotesOff(float* interleaved, int channels, int frames);
     void collectGarbage(std::uint64_t generation);

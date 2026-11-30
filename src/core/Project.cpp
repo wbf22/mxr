@@ -56,6 +56,92 @@ void Project::clear() {
     transport_.playing.store(false);
     transport_.positionBeats.store(0.0);
     timeSignatures_ = {{0.0, 4, 4}};
+    tempoChanges_ = {{0.0, 120.0}};
+    markChanged();
+}
+
+bool Project::setTempo(double positionBeats, double bpm) {
+    if (bpm < 1.0) bpm = 1.0;
+    if (bpm > 999.0) bpm = 999.0;
+    if (positionBeats < 0.0) positionBeats = 0.0;
+
+    constexpr double kPosEps = 1e-6;
+    constexpr double kBpmEps = 1e-6;
+    bool changed = false;
+    std::size_t index = tempoChanges_.size();
+
+    for (std::size_t i = 0; i < tempoChanges_.size(); ++i) {
+        if (std::fabs(tempoChanges_[i].positionBeats - positionBeats) < kPosEps) {
+            index = i;
+            break;
+        }
+    }
+
+    if (index < tempoChanges_.size()) {
+        if (std::fabs(tempoChanges_[index].bpm - bpm) > kBpmEps) {
+            tempoChanges_[index].bpm = bpm;
+            changed = true;
+        }
+    } else {
+        TempoChange change{positionBeats, bpm};
+        auto it = std::lower_bound(tempoChanges_.begin(), tempoChanges_.end(), change,
+                                   [](const TempoChange& a, const TempoChange& b) {
+                                       return a.positionBeats < b.positionBeats;
+                                   });
+        index = static_cast<std::size_t>(it - tempoChanges_.begin());
+        tempoChanges_.insert(it, change);
+        changed = true;
+    }
+
+    if (index > 0 &&
+        std::fabs(tempoChanges_[index].bpm - tempoChanges_[index - 1].bpm) < kBpmEps) {
+        tempoChanges_.erase(tempoChanges_.begin() + static_cast<std::ptrdiff_t>(index));
+        changed = true;
+    }
+
+    if (changed) markChanged();
+    return changed;
+}
+
+bool Project::removeTempo(double positionBeats) {
+    constexpr double kEps = 1e-6;
+    if (positionBeats < kEps) return false;
+    auto it = std::find_if(tempoChanges_.begin(), tempoChanges_.end(),
+                           [positionBeats](const TempoChange& change) {
+                               return std::fabs(change.positionBeats - positionBeats) < kEps;
+                           });
+    if (it == tempoChanges_.end()) return false;
+    tempoChanges_.erase(it);
+    markChanged();
+    return true;
+}
+
+void Project::resetTempoChanges(std::vector<TempoChange> tempoChanges) {
+    for (TempoChange& change : tempoChanges) {
+        if (change.bpm < 1.0) change.bpm = 1.0;
+        if (change.bpm > 999.0) change.bpm = 999.0;
+        if (change.positionBeats < 0.0) change.positionBeats = 0.0;
+    }
+    std::stable_sort(tempoChanges.begin(), tempoChanges.end(),
+                     [](const TempoChange& a, const TempoChange& b) {
+                         return a.positionBeats < b.positionBeats;
+                     });
+
+    constexpr double kEps = 1e-6;
+    std::vector<TempoChange> normalized;
+    for (const TempoChange& change : tempoChanges) {
+        if (!normalized.empty() &&
+            std::fabs(normalized.back().positionBeats - change.positionBeats) < kEps) {
+            normalized.back() = change;
+        } else {
+            normalized.push_back(change);
+        }
+    }
+    if (normalized.empty() || normalized.front().positionBeats > kEps) {
+        normalized.insert(normalized.begin(), TempoChange{0.0, 120.0});
+    }
+
+    tempoChanges_ = std::move(normalized);
     markChanged();
 }
 

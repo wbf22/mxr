@@ -21,6 +21,7 @@
 #include "core/commands/RemoveMidiNoteCommand.h"
 #include "core/commands/SetInstrumentCommand.h"
 #include "core/commands/SetParamCommand.h"
+#include "core/commands/SetTempoCommand.h"
 #include "core/commands/SetTimeSignatureCommand.h"
 #include "engine/AudioAsset.h"
 
@@ -506,6 +507,52 @@ TEST_CASE("resetTimeSignatures normalizes order and guarantees a beat-0 entry") 
     project.clear();
     REQUIRE(project.timeSignatures().size() == 1);
     CHECK(project.timeSignatureAt(0.0).numerator == 4);
+}
+
+TEST_CASE("tempo map defaults to 120 and integrates time") {
+    Project project;
+    REQUIRE(project.tempoChanges().size() == 1);
+    CHECK(project.tempoAt(0.0) == doctest::Approx(120.0));
+
+    // At 120 bpm one beat is 0.5s, so 8 beats = 4s and back again.
+    CHECK(timeAt(project.tempoChanges(), 8.0) == doctest::Approx(4.0));
+    CHECK(beatsAtTime(project.tempoChanges(), 4.0) == doctest::Approx(8.0));
+}
+
+TEST_CASE("tempo changes affect time from their point onward") {
+    Project project;
+    UndoStack undo(project);
+
+    undo.perform(std::make_unique<SetTempoCommand>(4.0, 60.0)); // 60 bpm from beat 4
+    REQUIRE(project.tempoChanges().size() == 2);
+
+    // Beats 0..4 at 120 (0.5s each) = 2s; beats 4..8 at 60 (1s each) = 4s; total 6s.
+    CHECK(timeAt(project.tempoChanges(), 4.0) == doctest::Approx(2.0));
+    CHECK(timeAt(project.tempoChanges(), 8.0) == doctest::Approx(6.0));
+    CHECK(beatsAtTime(project.tempoChanges(), 6.0) == doctest::Approx(8.0));
+
+    CHECK(project.tempoAt(3.9) == doctest::Approx(120.0));
+    CHECK(project.tempoAt(4.0) == doctest::Approx(60.0));
+    CHECK(project.tempoAt(100.0) == doctest::Approx(60.0));
+}
+
+TEST_CASE("tempo changes are undoable and merge when matching the previous") {
+    Project project;
+    UndoStack undo(project);
+
+    undo.perform(std::make_unique<SetTempoCommand>(0.0, 90.0));
+    CHECK(project.tempoAt(0.0) == doctest::Approx(90.0));
+    CHECK(project.tempoChanges().size() == 1);
+
+    undo.undo();
+    CHECK(project.tempoAt(0.0) == doctest::Approx(120.0));
+
+    undo.redo();
+    CHECK(project.tempoAt(0.0) == doctest::Approx(90.0));
+
+    // Introducing a fresh change that matches the previous one is a no-op.
+    undo.perform(std::make_unique<SetTempoCommand>(8.0, 90.0));
+    CHECK(project.tempoChanges().size() == 1);
 }
 
 TEST_CASE("compound move-to-new-track undoes as a single step") {

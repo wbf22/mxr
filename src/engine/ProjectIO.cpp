@@ -193,7 +193,10 @@ bool saveProject(const Project& project, const Engine& engine, const std::string
             return false;
         }
         out << "key,value\n";
-        out << "tempo," << num(project.transport().tempo.load()) << "\n";
+        out << "tempo," << num(project.tempoAt(0.0)) << "\n";
+        for (const TempoChange& change : project.tempoChanges()) {
+            out << "bpmmap," << num(change.positionBeats) << "," << num(change.bpm) << "\n";
+        }
         for (const TimeSignature& ts : project.timeSignatures()) {
             out << "timesig," << num(ts.positionBeats) << "," << ts.numerator << ","
                 << ts.denominator << "\n";
@@ -285,10 +288,16 @@ bool loadProject(Project& project, Engine& engine, const std::string& directory,
     }
 
     double tempo = 120.0;
+    std::vector<TempoChange> tempoChanges;
     std::vector<TimeSignature> timeSignatures;
     for (const auto& row : readCsv(fs::path(directory) / "project_settings.csv")) {
         if (row.size() >= 2 && row[0] == "tempo") {
             tempo = toDouble(row, 1, tempo);
+        } else if (row.size() >= 3 && row[0] == "bpmmap") {
+            TempoChange change;
+            change.positionBeats = toDouble(row, 1, 0.0);
+            change.bpm = toDouble(row, 2, 120.0);
+            tempoChanges.push_back(change);
         } else if (row.size() >= 4 && row[0] == "timesig") {
             TimeSignature ts;
             ts.positionBeats = toDouble(row, 1, 0.0);
@@ -311,7 +320,12 @@ bool loadProject(Project& project, Engine& engine, const std::string& directory,
 
     project.clear();
     if (!timeSignatures.empty()) project.resetTimeSignatures(std::move(timeSignatures));
-    project.transport().tempo.store(tempo);
+    if (!tempoChanges.empty()) {
+        project.resetTempoChanges(std::move(tempoChanges));
+    } else {
+        project.setTempo(0.0, tempo);
+    }
+    project.transport().tempo.store(project.tempoAt(0.0));
 
     std::vector<std::pair<std::uint64_t, std::vector<std::uint8_t>>> pendingStates;
 

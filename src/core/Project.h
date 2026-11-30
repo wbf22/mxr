@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "core/ParameterStore.h"
+#include "core/TempoMap.h"
 #include "core/Track.h"
 
 namespace mxr {
@@ -53,6 +54,17 @@ public:
     // Replaces the whole map, normalizing order and guaranteeing a beat-0 entry.
     void resetTimeSignatures(std::vector<TimeSignature> signatures);
 
+    // Sorted tempo map; always contains at least one entry at position 0.
+    const std::vector<TempoChange>& tempoChanges() const { return tempoChanges_; }
+
+    // Inserts a change at (approximately) `positionBeats`, replacing an existing
+    // one at the same spot and dropping a change that matches the previous one.
+    bool setTempo(double positionBeats, double bpm);
+    bool removeTempo(double positionBeats);
+    double tempoAt(double beats) const { return mxr::tempoAt(tempoChanges_, beats); }
+    // Replaces the whole map, normalizing order and guaranteeing a beat-0 entry.
+    void resetTempoChanges(std::vector<TempoChange> tempoChanges);
+
     Track* findTrack(TrackId id);
     const Track* findTrack(TrackId id) const;
 
@@ -99,6 +111,7 @@ private:
     Transport transport_;
     std::vector<Track> tracks_;
     std::vector<TimeSignature> timeSignatures_ = {{0.0, 4, 4}};
+    std::vector<TempoChange> tempoChanges_ = {{0.0, 120.0}};
     std::uint64_t nextId_ = 1;
     std::uint64_t revision_ = 1;
 };

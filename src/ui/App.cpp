@@ -31,6 +31,7 @@
 #include "core/commands/RemovePluginCommand.h"
 #include "core/commands/SetInstrumentCommand.h"
 #include "core/commands/SetParamCommand.h"
+#include "core/commands/SetTempoCommand.h"
 #include "core/commands/SetTimeSignatureCommand.h"
 #include "engine/Engine.h"
 #include "engine/ProjectIO.h"
@@ -45,7 +46,6 @@ namespace {
 
 constexpr const char* kAssetDir = MXR_ASSET_DIR;
 constexpr const char* kFontDir = MXR_FONT_DIR;
-constexpr double kPixelsPerBeat = 40.0;
 constexpr double kTimelineBeats = 32.0;
 constexpr double kSnapBeats = 0.25;
 
@@ -173,7 +173,8 @@ bool App::init() {
     if (!context_) return false;
 
     model_.sample_rate = static_cast<int>(engine_.sampleRate());
-    model_.tempo = static_cast<float>(project_.transport().tempo.load());
+    model_.tempo =
+        static_cast<float>(project_.tempoAt(project_.transport().positionBeats.load()));
     model_.position_text = formatBeats(project_.transport().positionBeats.load());
 
     Rml::DataModelConstructor constructor = context_->CreateDataModel("ui");
@@ -199,7 +200,8 @@ bool App::init() {
             const std::string path = model_.file_path;
             if (!engine_.loadFileAsset(path)) return;
             const double seconds = engine_.assetDurationSeconds(path);
-            const double tempo = project_.transport().tempo.load();
+            const double tempo =
+                project_.tempoAt(project_.transport().positionBeats.load());
             const double lengthBeats = std::max(1.0, seconds * tempo / 60.0);
             std::string name = path;
             const size_t slash = path.find_last_of("/\\");
@@ -209,7 +211,8 @@ bool App::init() {
     constructor.BindEventCallback(
         "add_tone", [this](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
             const std::string key = engine_.createToneAsset(2.0, 440.0);
-            const double tempo = project_.transport().tempo.load();
+            const double tempo =
+                project_.tempoAt(project_.transport().positionBeats.load());
             addAudioClip(key, "Tone", 2.0 * tempo / 60.0);
         });
     constructor.BindEventCallback(
@@ -232,6 +235,12 @@ bool App::init() {
     constructor.BindEventCallback(
         "time_sig_changed", [this](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
             applyTimeSignatureFromUi();
+        });
+    constructor.BindEventCallback(
+        "tempo_changed",
+        [this](Rml::DataModelHandle, Rml::Event& event, const Rml::VariantList&) {
+            pendingTempo_ = static_cast<double>(event.GetParameter<float>("value", model_.tempo));
+            tempoPending_ = true;
         });
     constructor.BindEventCallback(
         "remove_clip", [this](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
@@ -274,7 +283,8 @@ bool App::init() {
             pianoTrack_ = pianoClip_ = 0;
             closePianoRoll();
             closeSlotWindow();
-            model_.tempo = static_cast<float>(project_.transport().tempo.load());
+            model_.tempo =
+                static_cast<float>(project_.tempoAt(project_.transport().positionBeats.load()));
             model_handle_.DirtyVariable("tempo");
             engine_.rebuildPlan(project_);
             buildRulerTicks();
@@ -437,8 +447,16 @@ void App::syncModel() {
     model_.position_text = formatBeats(t.positionBeats.load());
     model_handle_.DirtyVariable("position_text");
 
-    if (model_.tempo != static_cast<float>(t.tempo.load())) {
-        t.tempo.store(static_cast<double>(model_.tempo));
+    // The tempo slider edits the tempo in effect at the playhead. Unless the
+    // user is mid-drag, mirror that value into the model and transport.
+    if (!tempoPending_) {
+        const float tempoAtPlayhead =
+            static_cast<float>(project_.tempoAt(t.positionBeats.load()));
+        if (model_.tempo != tempoAtPlayhead) {
+            model_.tempo = tempoAtPlayhead;
+            model_handle_.DirtyVariable("tempo");
+        }
+        t.tempo.store(static_cast<double>(tempoAtPlayhead));
     }
 
     const int undoDepth = static_cast<int>(undo_.undoDepth());
@@ -485,6 +503,23 @@ void App::applyTimeSignatureFromUi() {
     undo_.perform(std::make_unique<SetTimeSignatureCommand>(position, numerator, denominator));
 }
 
+double App::beatToX(double beats) const {
+    return timeAt(project_.tempoChanges(), beats) * pixelsPerSecond_;
+}
+
+double App::xToBeat(double x) const {
+    return beatsAtTime(project_.tempoChanges(), x / pixelsPerSecond_);
+}
+
+void App::commitPendingTempo() {
+    if (!tempoPending_) return;
+    tempoPending_ = false;
+
+    const double position = std::max(0.0, project_.transport().positionBeats.load());
+    if (std::fabs(project_.tempoAt(position) - pendingTempo_) < 1e-6) return;
+    undo_.perform(std::make_unique<SetTempoCommand>(position, pendingTempo_));
+}
+
 void App::syncTrackHeaders() {
     if (dragMode_ == DragMode::Fader) return;
 
@@ -528,7 +563,7 @@ void App::buildRulerTicks() {
             Rml::ElementPtr tick = document_->CreateElement("div");
             tick->SetClass("tick", true);
             tick->SetClass("bar", true);
-            tick->SetProperty("left", px(beat * kPixelsPerBeat));
+            tick->SetProperty("left", px(beatToX(beat)));
 
             Rml::ElementPtr label = document_->CreateElement("div");
             label->SetClass("tick-label", true);
@@ -552,7 +587,7 @@ void App::buildRulerTicks() {
 
         Rml::ElementPtr tick = document_->CreateElement("div");
         tick->SetClass("tick", true);
-        tick->SetProperty("left", px(beat * kPixelsPerBeat));
+        tick->SetProperty("left", px(beatToX(beat)));
         ruler_->AppendChild(std::move(tick));
     }
 }
@@ -675,8 +710,9 @@ void App::rebuildTimeline() {
                 element->SetClass("selected", true);
             }
             element->SetId(makeClipId(track.id, clip.id));
-            element->SetProperty("left", std::to_string(static_cast<int>(clip.startBeats * kPixelsPerBeat)) + "px");
-            element->SetProperty("width", std::to_string(static_cast<int>(clip.lengthBeats * kPixelsPerBeat)) + "px");
+            element->SetProperty("left", px(beatToX(clip.startBeats)));
+            element->SetProperty(
+                "width", px(beatToX(clip.startBeats + clip.lengthBeats) - beatToX(clip.startBeats)));
             element->AddEventListener("mousedown", this);
             if (clip.type == ClipType::Midi) {
                 element->AddEventListener("dblclick", this);
@@ -727,7 +763,7 @@ void App::rebuildTimeline() {
 void App::updatePlayhead() {
     const double position = project_.transport().positionBeats.load();
     const float offset = ruler_->GetAbsoluteLeft() - timeline_->GetAbsoluteLeft();
-    const float left = offset + static_cast<float>(position * kPixelsPerBeat);
+    const float left = offset + static_cast<float>(beatToX(position));
     if (left != lastPlayheadLeft_) {
         lastPlayheadLeft_ = left;
         playhead_->SetProperty("left", std::to_string(static_cast<int>(left)) + "px");
@@ -736,7 +772,7 @@ void App::updatePlayhead() {
 
 void App::beginSeek(float mouse_x, bool snapToGrid) {
     const double left = ruler_->GetAbsoluteLeft();
-    double beat = std::clamp((mouse_x - left) / kPixelsPerBeat, 0.0, kTimelineBeats);
+    double beat = std::clamp(xToBeat(mouse_x - left), 0.0, kTimelineBeats);
     if (snapToGrid) beat = std::clamp(snap(beat), 0.0, kTimelineBeats);
     project_.transport().positionBeats.store(beat);
     dragMode_ = DragMode::Seek;
@@ -768,7 +804,7 @@ void App::beginClipDrag(Rml::Element* element, float mouse_x) {
     dragPendingStart_ = clip->startBeats;
     dragTargetTrack_ = trackId;
     dragToNewTrack_ = false;
-    dragGrabBeats_ = (mouse_x - element->GetAbsoluteLeft()) / kPixelsPerBeat;
+    dragGrabBeats_ = xToBeat(mouse_x - element->GetAbsoluteLeft());
 }
 
 void App::beginFaderDrag(Rml::Element* element, float mouse_x) {
@@ -808,7 +844,7 @@ void App::updateFader(float mouse_x) {
 void App::updateDrag(float mouse_x, float mouse_y, bool snapSeek) {
     if (dragMode_ == DragMode::Seek) {
         const double left = ruler_->GetAbsoluteLeft();
-        double beat = std::clamp((mouse_x - left) / kPixelsPerBeat, 0.0, kTimelineBeats);
+        double beat = std::clamp(xToBeat(mouse_x - left), 0.0, kTimelineBeats);
         if (snapSeek) beat = std::clamp(snap(beat), 0.0, kTimelineBeats);
         project_.transport().positionBeats.store(beat);
         lastPlayheadLeft_ = -1.0f;
@@ -823,10 +859,10 @@ void App::updateDrag(float mouse_x, float mouse_y, bool snapSeek) {
     if (dragMode_ != DragMode::Clip || !dragElement_) return;
 
     const double laneLeft = dragLane_ ? dragLane_->GetAbsoluteLeft() : 0.0;
-    double beat = (mouse_x - laneLeft) / kPixelsPerBeat - dragGrabBeats_;
+    double beat = xToBeat(mouse_x - laneLeft) - dragGrabBeats_;
     beat = std::clamp(snap(beat), 0.0, kTimelineBeats);
     dragPendingStart_ = beat;
-    dragElement_->SetProperty("left", std::to_string(static_cast<int>(beat * kPixelsPerBeat)) + "px");
+    dragElement_->SetProperty("left", px(beatToX(beat)));
 
     dragToNewTrack_ = false;
     dragTargetTrack_ = 0;
@@ -1725,8 +1761,9 @@ Rml::Element* App::appendRecordingNote(int pitch, double start_beat, double leng
 
     Rml::ElementPtr note = document_->CreateElement("div");
     note->SetClass("clip-note", true);
-    note->SetProperty("left", px((start_beat - recordingStartBeat_) * kPixelsPerBeat));
-    note->SetProperty("width", px(std::max(2.0, length_beats * kPixelsPerBeat)));
+    note->SetProperty("left", px(beatToX(start_beat) - beatToX(recordingStartBeat_)));
+    note->SetProperty(
+        "width", px(std::max(2.0, beatToX(start_beat + length_beats) - beatToX(start_beat))));
     const double pitchT = std::clamp((pitch - 36.0) / (84.0 - 36.0), 0.0, 1.0);
     note->SetProperty("top", pct((1.0 - pitchT) * 78.0 + 6.0));
 
@@ -1817,8 +1854,9 @@ void App::recordMidiEvent(const MidiEvent& event) {
     const auto element = recordingActiveElements_.find(event.pitch);
     if (element != recordingActiveElements_.end()) {
         if (element->second) {
-            element->second->SetProperty("width",
-                                         px(std::max(2.0, note.lengthBeats * kPixelsPerBeat)));
+            element->second->SetProperty(
+                "width", px(std::max(2.0, beatToX(note.startBeats + note.lengthBeats) -
+                                              beatToX(note.startBeats))));
         }
         recordingActiveElements_.erase(element);
     } else {
@@ -1969,14 +2007,16 @@ void App::updateRecordingPreview() {
     const double position =
         std::clamp(project_.transport().positionBeats.load(), 0.0, kTimelineBeats);
     const double length = std::max(0.1, position - recordingStartBeat_);
-    recordingClipElement_->SetProperty("left", px(recordingStartBeat_ * kPixelsPerBeat));
-    recordingClipElement_->SetProperty("width", px(length * kPixelsPerBeat));
+    recordingClipElement_->SetProperty("left", px(beatToX(recordingStartBeat_)));
+    recordingClipElement_->SetProperty(
+        "width", px(beatToX(recordingStartBeat_ + length) - beatToX(recordingStartBeat_)));
 
     for (const auto& entry : activeNotes_) {
         const auto element = recordingActiveElements_.find(entry.first);
         if (element == recordingActiveElements_.end() || !element->second) continue;
         const double noteLength = std::max(0.02, position - entry.second.first);
-        element->second->SetProperty("width", px(noteLength * kPixelsPerBeat));
+        element->second->SetProperty(
+            "width", px(beatToX(entry.second.first + noteLength) - beatToX(entry.second.first)));
     }
 }
 
@@ -2232,6 +2272,7 @@ void App::ProcessEvent(Rml::Event& event) {
             updateDrag(move_x, move_y, !alt);
         }
     } else if (type == "mouseup") {
+        commitPendingTempo();
         releaseKeyboardNotes();
         if (dragMode_ == DragMode::MidiMove || dragMode_ == DragMode::MidiResizeLeft ||
             dragMode_ == DragMode::MidiResizeRight) {

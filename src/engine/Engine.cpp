@@ -6,6 +6,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <limits>
+#include <vector>
 
 #include "core/Project.h"
 
@@ -90,29 +92,33 @@ void Engine::dataCallback(ma_device* device, void* output, const void* /*input*/
     self->render(out, channels, static_cast<int>(frameCount));
 }
 
-void Engine::renderTrackSources(const RenderTrack& track, double segmentStartFrame, int frames,
-                                double framesPerBeat, float* const* scratch, bool synthMidi) {
-    const double segmentEndFrame = segmentStartFrame + frames;
+void Engine::renderTrackSources(const RenderTrack& track, const std::vector<TempoChange>& tempoMap,
+                                double segmentStartSeconds, int frames, float* const* scratch,
+                                bool synthMidi) {
+    const double segmentEndSeconds = segmentStartSeconds + frames / sampleRate_;
 
     for (const RenderClip& clip : track.clips) {
         if (!clip.data) continue;
 
-        const double clipStart = clip.startBeats * framesPerBeat;
-        const double clipEnd = clipStart + clip.lengthBeats * framesPerBeat;
-        if (clipEnd <= segmentStartFrame || clipStart >= segmentEndFrame) continue;
+        const double clipStartSeconds = timeAt(tempoMap, clip.startBeats);
+        const double clipEndSeconds = timeAt(tempoMap, clip.startBeats + clip.lengthBeats);
+        if (clipEndSeconds <= segmentStartSeconds || clipStartSeconds >= segmentEndSeconds) continue;
 
-        const long long firstSample = static_cast<long long>(
-            std::max(0.0, std::ceil(clipStart - segmentStartFrame)));
+        const double clipStartFrames = (clipStartSeconds - segmentStartSeconds) * sampleRate_;
+        const double clipEndFrames = (clipEndSeconds - segmentStartSeconds) * sampleRate_;
+
+        const long long firstSample =
+            static_cast<long long>(std::max(0.0, std::ceil(clipStartFrames)));
         const long long lastSample = static_cast<long long>(
-            std::min(static_cast<double>(frames), std::floor(clipEnd - segmentStartFrame)));
+            std::min(static_cast<double>(frames), std::floor(clipEndFrames)));
 
         const std::size_t assetFrames = clip.data->frameCount();
         const int assetChannels = clip.data->channels;
         const float gain = clip.gain;
 
         for (long long i = firstSample; i < lastSample; ++i) {
-            const long long assetFrame = static_cast<long long>(
-                segmentStartFrame + static_cast<double>(i) - clipStart);
+            const long long assetFrame =
+                static_cast<long long>(std::floor(static_cast<double>(i) - clipStartFrames));
             if (assetFrame < 0 || static_cast<std::size_t>(assetFrame) >= assetFrames) continue;
 
             const float* src =
@@ -126,20 +132,23 @@ void Engine::renderTrackSources(const RenderTrack& track, double segmentStartFra
 
     for (const RenderMidiNote& note : track.notes) {
         const double frequency = midiFrequency(note.pitch);
-        const double noteStart = note.startBeats * framesPerBeat;
-        const double noteEnd = noteStart + note.lengthBeats * framesPerBeat;
-        if (noteEnd <= segmentStartFrame || noteStart >= segmentEndFrame) continue;
+        const double noteStartSeconds = timeAt(tempoMap, note.startBeats);
+        const double noteEndSeconds = timeAt(tempoMap, note.startBeats + note.lengthBeats);
+        if (noteEndSeconds <= segmentStartSeconds || noteStartSeconds >= segmentEndSeconds) continue;
 
-        const double noteFrames = noteEnd - noteStart;
-        const long long first = static_cast<long long>(
-            std::max(0.0, std::ceil(noteStart - segmentStartFrame)));
+        const double noteStartFrames = (noteStartSeconds - segmentStartSeconds) * sampleRate_;
+        const double noteEndFrames = (noteEndSeconds - segmentStartSeconds) * sampleRate_;
+
+        const long long first =
+            static_cast<long long>(std::max(0.0, std::ceil(noteStartFrames)));
         const long long last = static_cast<long long>(
-            std::min(static_cast<double>(frames), std::floor(noteEnd - segmentStartFrame)));
+            std::min(static_cast<double>(frames), std::floor(noteEndFrames)));
+        const double noteFrames = noteEndFrames - noteStartFrames;
         const double fadeFrames = std::min(0.005 * sampleRate_, noteFrames * 0.5);
         const float gain = 0.3f * note.velocity;
 
         for (long long i = first; i < last; ++i) {
-            const double pos = segmentStartFrame + static_cast<double>(i) - noteStart;
+            const double pos = static_cast<double>(i) - noteStartFrames;
             double envelope = 1.0;
             if (fadeFrames > 0.0) {
                 if (pos < fadeFrames) {
@@ -156,34 +165,36 @@ void Engine::renderTrackSources(const RenderTrack& track, double segmentStartFra
     }
 }
 
-void Engine::renderInstrumentMidi(const RenderTrack& track, double segmentStartFrame, int frames,
-                                  double framesPerBeat, const ProcessContext& ctx) {
+void Engine::renderInstrumentMidi(const RenderTrack& track, const std::vector<TempoChange>& tempoMap,
+                                  double segmentStartSeconds, int frames,
+                                  const ProcessContext& ctx) {
     if (!track.instrument || !track.instrument->acceptsMidi()) return;
 
     constexpr int kMaxEvents = 512;
     MidiEvent events[kMaxEvents];
     int count = 0;
-    const double segmentEndFrame = segmentStartFrame + frames;
+    const double segmentEndSeconds = segmentStartSeconds + frames / sampleRate_;
 
     for (const RenderMidiNote& note : track.notes) {
         if (count + 2 > kMaxEvents) break;
-        const double noteStart = note.startBeats * framesPerBeat;
-        const double noteEnd = noteStart + note.lengthBeats * framesPerBeat;
+        const double noteStartSeconds = timeAt(tempoMap, note.startBeats);
+        const double noteEndSeconds = timeAt(tempoMap, note.startBeats + note.lengthBeats);
 
-        if (noteStart >= segmentStartFrame && noteStart < segmentEndFrame) {
+        if (noteStartSeconds >= segmentStartSeconds && noteStartSeconds < segmentEndSeconds) {
             MidiEvent e;
             e.type = MidiEvent::Type::NoteOn;
             e.pitch = note.pitch;
             e.velocity = note.velocity;
-            e.sampleOffset = static_cast<int>(noteStart - segmentStartFrame);
+            e.sampleOffset =
+                static_cast<int>((noteStartSeconds - segmentStartSeconds) * sampleRate_);
             events[count++] = e;
         }
-        if (noteEnd >= segmentStartFrame && noteEnd < segmentEndFrame) {
+        if (noteEndSeconds >= segmentStartSeconds && noteEndSeconds < segmentEndSeconds) {
             MidiEvent e;
             e.type = MidiEvent::Type::NoteOff;
             e.pitch = note.pitch;
             e.velocity = 0.0f;
-            e.sampleOffset = static_cast<int>(noteEnd - segmentStartFrame);
+            e.sampleOffset = static_cast<int>((noteEndSeconds - segmentStartSeconds) * sampleRate_);
             events[count++] = e;
         }
     }
@@ -195,7 +206,8 @@ void Engine::renderIdle(float* interleaved, int channels, int frames) {
     const RenderPlan* plan = plan_.load(std::memory_order_acquire);
     if (!plan) return;
 
-    const double tempo = project_.transport().tempo.load();
+    const std::vector<TempoChange>& tempoMap = plan->tempoMap;
+    const double tempo = tempoAt(tempoMap, project_.transport().positionBeats.load());
     const double positionBeats = project_.transport().positionBeats.load();
     const double framesPerBeat = tempo > 0.0 ? sampleRate_ * 60.0 / tempo : 0.0;
     const double blockStartFrame = positionBeats * framesPerBeat;
@@ -247,7 +259,7 @@ void Engine::flushNotesOff(float* interleaved, int channels, int frames) {
 
     const int count = std::min(frames, kScratchFrames);
     float* scratch[kScratchChannels] = {scratch_[0].data(), scratch_[1].data()};
-    const double tempo = project_.transport().tempo.load();
+    const double tempo = tempoAt(plan->tempoMap, project_.transport().positionBeats.load());
 
     for (const auto& track : plan->tracks) {
         if (!track->instrument) continue;
@@ -292,18 +304,30 @@ void Engine::render(float* interleaved, int channels, int frames) {
     }
     wasPlaying_ = true;
 
-    const double tempo = transport.tempo.load();
-    if (tempo <= 0.0) return;
-
-    const double positionBeats = transport.positionBeats.load();
-    const double framesPerBeat = sampleRate_ * 60.0 / tempo;
-    const double blockStartFrame = positionBeats * framesPerBeat;
-
     const RenderPlan* plan = plan_.load(std::memory_order_acquire);
-    if (plan) {
-        for (int base = 0; base < frames; base += kScratchFrames) {
-            const int count = std::min(kScratchFrames, frames - base);
-            const double segmentStartFrame = blockStartFrame + base;
+    static const std::vector<TempoChange> kDefaultTempo{{0.0, 120.0}};
+    const std::vector<TempoChange>& tempoMap = plan ? plan->tempoMap : kDefaultTempo;
+
+    double beats = transport.positionBeats.load();
+    double seconds = timeAt(tempoMap, beats);
+
+    for (int base = 0; base < frames;) {
+        const double tempo = tempoAt(tempoMap, beats);
+        if (tempo <= 0.0) break;
+        const double framesPerBeat = sampleRate_ * 60.0 / tempo;
+
+        int count = std::min(kScratchFrames, frames - base);
+        // Keep each sub-block inside a single tempo region so the beat<->frame
+        // mapping stays linear across it.
+        const double nextChange = nextTempoChangeAt(tempoMap, beats);
+        if (nextChange < std::numeric_limits<double>::infinity()) {
+            const double framesToChange = (nextChange - beats) * framesPerBeat;
+            if (framesToChange < static_cast<double>(count)) {
+                count = std::max(1, static_cast<int>(std::ceil(framesToChange)));
+            }
+        }
+
+        if (plan) {
             float* scratch[kScratchChannels] = {scratch_[0].data(), scratch_[1].data()};
 
             for (const auto& track : plan->tracks) {
@@ -313,10 +337,10 @@ void Engine::render(float* interleaved, int channels, int frames) {
                 ProcessContext ctx;
                 ctx.sampleRate = sampleRate_;
                 ctx.blockSize = count;
-                ctx.positionBeats = segmentStartFrame / framesPerBeat;
+                ctx.positionBeats = beats;
                 ctx.beatsPerBlock = count / framesPerBeat;
                 ctx.tempo = tempo;
-                ctx.samplePosition = segmentStartFrame;
+                ctx.samplePosition = seconds * sampleRate_;
                 ctx.playing = true;
 
                 if (track->instrument) {
@@ -324,11 +348,11 @@ void Engine::render(float* interleaved, int channels, int frames) {
                         track->id == armedTrack_.load(std::memory_order_acquire)) {
                         track->instrument->processMidi(ctx, liveMidi_, liveMidiCount_);
                     }
-                    renderInstrumentMidi(*track, segmentStartFrame, count, framesPerBeat, ctx);
+                    renderInstrumentMidi(*track, tempoMap, seconds, count, ctx);
                     track->instrument->process(ctx, scratch, kScratchChannels, count);
                 }
 
-                renderTrackSources(*track, segmentStartFrame, count, framesPerBeat, scratch,
+                renderTrackSources(*track, tempoMap, seconds, count, scratch,
                                    track->instrument == nullptr);
 
                 for (AudioNode* insert : track->inserts) {
@@ -344,9 +368,13 @@ void Engine::render(float* interleaved, int channels, int frames) {
                 }
             }
         }
+
+        base += count;
+        beats += count / framesPerBeat;
+        seconds += count / sampleRate_;
     }
 
-    transport.positionBeats.store(positionBeats + frames / framesPerBeat);
+    transport.positionBeats.store(beats);
 }
 
 bool Engine::loadFileAsset(const std::string& path) {
@@ -364,6 +392,7 @@ double Engine::assetDurationSeconds(const std::string& key) const {
 void Engine::rebuildPlan(const Project& project) {
     auto* next = new RenderPlan();
     next->tracks.reserve(project.tracks().size());
+    next->tempoMap = project.tempoChanges();
 
     // Instances outlive removal: old plans may still reference them for a callback.
     auto ensureInstance = [&](const PluginSlot& slot, bool isInstrument) -> AudioNode* {
