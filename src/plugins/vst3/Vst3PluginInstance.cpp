@@ -5,6 +5,7 @@
 #include <utility>
 
 #include "engine/AudioNode.h"
+#include "plugins/vst3/Vst3Editor.h"
 #include "pluginterfaces/base/funknown.h"
 #include "pluginterfaces/base/funknownimpl.h"
 #include "pluginterfaces/base/ipluginbase.h"
@@ -40,6 +41,10 @@ public:
 class Vst3Instance : public AudioNode {
 public:
     ~Vst3Instance() override {
+        if (editor_) {
+            destroyVst3Editor(editor_);
+            editor_ = nullptr;
+        }
         if (processor_) {
             processor_->setProcessing(false);
         }
@@ -66,9 +71,10 @@ public:
     }
 
     bool initialize(const VST3::Hosting::Module::Ptr& module, const std::string& classUid,
-                    double sampleRate, int maxBlockSize) {
+                    double sampleRate, int maxBlockSize, bool isInstrument) {
         if (!module) return false;
         module_ = module;
+        instrument_ = isInstrument;
 
         const VST3::Hosting::PluginFactory& factory = module_->getFactory();
         factory.setHostContext(&hostApp_);
@@ -153,6 +159,67 @@ public:
         return true;
     }
 
+    bool acceptsMidi() const override { return instrument_; }
+
+    void processMidi(const ProcessContext& /*ctx*/, const MidiEvent* events, int count) override {
+        if (!instrument_ || !processor_) return;
+        for (int i = 0; i < count; ++i) {
+            const MidiEvent& src = events[i];
+            vst::Event event{};
+            event.busIndex = 0;
+            event.sampleOffset = src.sampleOffset;
+            event.flags = vst::Event::kIsLive;
+            if (src.type == MidiEvent::Type::NoteOn) {
+                event.type = vst::Event::kNoteOnEvent;
+                event.noteOn.channel = static_cast<st::int16>(src.channel);
+                event.noteOn.pitch = static_cast<st::int16>(src.pitch);
+                event.noteOn.velocity = src.velocity;
+                event.noteOn.noteId = -1;
+                event.noteOn.length = 0;
+                event.noteOn.tuning = 0.0f;
+            } else {
+                event.type = vst::Event::kNoteOffEvent;
+                event.noteOff.channel = static_cast<st::int16>(src.channel);
+                event.noteOff.pitch = static_cast<st::int16>(src.pitch);
+                event.noteOff.velocity = src.velocity;
+                event.noteOff.noteId = -1;
+                event.noteOff.tuning = 0.0f;
+            }
+            inputEvents_.addEvent(event);
+        }
+    }
+
+    // Queues a note-off for every pitch on every channel. The caller must run
+    // a process block afterwards to actually flush them to the plugin.
+    void allNotesOff() override {
+        if (!instrument_ || !processor_) return;
+        for (int channel = 0; channel < 16; ++channel) {
+            for (int pitch = 0; pitch < 128; ++pitch) {
+                vst::Event event{};
+                event.busIndex = 0;
+                event.sampleOffset = 0;
+                event.type = vst::Event::kNoteOffEvent;
+                event.noteOff.channel = static_cast<st::int16>(channel);
+                event.noteOff.pitch = static_cast<st::int16>(pitch);
+                event.noteOff.velocity = 0.0f;
+                event.noteOff.noteId = -1;
+                if (inputEvents_.addEvent(event) != st::kResultOk) return;
+            }
+        }
+    }
+
+    bool hasEditor() const override { return controller_ != nullptr; }
+
+    bool openEditor() override {
+        if (!controller_) return false;
+        if (!editor_) editor_ = createVst3Editor(controller_.get());
+        return editor_ && showVst3Editor(editor_);
+    }
+
+    void closeEditor() override {
+        if (editor_) hideVst3Editor(editor_);
+    }
+
     void prepare(double sampleRate, int blockSize) override {
         if (!processor_) return;
         processor_->setProcessing(false);
@@ -209,11 +276,13 @@ public:
         }
         inputParams_.clearQueue();
         outputParams_.clearQueue();
+        inputEvents_.clear();
         outputEvents_.clear();
     }
 
 private:
     VST3::Hosting::Module::Ptr module_;
+    bool instrument_ = false;
     vst::HostApplication hostApp_;
     st::IPtr<vst::IComponent> component_;
     st::IPtr<vst::IEditController> controller_;
@@ -221,11 +290,12 @@ private:
     st::IPtr<vst::ConnectionProxy> componentCP_;
     st::IPtr<vst::ConnectionProxy> controllerCP_;
     st::IPtr<ComponentHandler> handler_;
+    Vst3Editor* editor_ = nullptr;
     vst::HostProcessData processData_;
     vst::ProcessContext processContext_;
     vst::ParameterChanges inputParams_;
     vst::ParameterChanges outputParams_;
-    vst::EventList inputEvents_;
+    vst::EventList inputEvents_{2048};
     vst::EventList outputEvents_;
 };
 
@@ -233,9 +303,9 @@ private:
 
 std::unique_ptr<AudioNode> createVst3PluginInstance(std::shared_ptr<VST3::Hosting::Module> module,
                                                     const std::string& classUid, double sampleRate,
-                                                    int maxBlockSize) {
+                                                    int maxBlockSize, bool isInstrument) {
     auto instance = std::make_unique<Vst3Instance>();
-    if (!instance->initialize(module, classUid, sampleRate, maxBlockSize)) {
+    if (!instance->initialize(module, classUid, sampleRate, maxBlockSize, isInstrument)) {
         return nullptr;
     }
     return instance;

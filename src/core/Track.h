@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -44,6 +45,7 @@ struct Track {
     std::string name;
     ParamId volumeParam = kInvalidParamId;
     std::vector<Clip> clips;
+    std::optional<PluginSlot> instrument;
     std::vector<PluginSlot> inserts;
 };
 

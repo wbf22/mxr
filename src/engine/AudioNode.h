@@ -12,6 +12,16 @@ struct ProcessContext {
     bool playing = false;
 };
 
+struct MidiEvent {
+    enum class Type { NoteOn, NoteOff };
+
+    Type type = Type::NoteOn;
+    int channel = 0;
+    int pitch = 60;
+    float velocity = 1.0f;
+    int sampleOffset = 0;
+};
+
 class AudioNode {
 public:
     virtual ~AudioNode() = default;
@@ -19,6 +29,17 @@ public:
     virtual void prepare(double sampleRate, int blockSize) = 0;
     virtual void process(const ProcessContext& ctx, float* const* channels, int numChannels,
                          int numFrames) = 0;
+
+    // Instruments consume MIDI; effects leave these at their defaults.
+    virtual bool acceptsMidi() const { return false; }
+    virtual void processMidi(const ProcessContext& /*ctx*/, const MidiEvent* /*events*/,
+                             int /*count*/) {}
+    virtual void allNotesOff() {}
+
+    // Native editor window. Call only from the control thread.
+    virtual bool hasEditor() const { return false; }
+    virtual bool openEditor() { return false; }
+    virtual void closeEditor() {}
 };
 
 } // namespace mxr

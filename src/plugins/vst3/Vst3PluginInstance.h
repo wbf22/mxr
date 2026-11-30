@@ -13,6 +13,6 @@ class AudioNode;
 
 std::unique_ptr<AudioNode> createVst3PluginInstance(std::shared_ptr<VST3::Hosting::Module> module,
                                                     const std::string& classUid, double sampleRate,
-                                                    int maxBlockSize);
+                                                    int maxBlockSize, bool isInstrument);
 
 } // namespace mxr

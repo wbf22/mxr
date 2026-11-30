@@ -4,9 +4,13 @@
 #include <cctype>
 #include <cmath>
 #include <cstdio>
+#include <map>
 #include <memory>
+#include <optional>
+#include <set>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "core/commands/MovePluginCommand.h"
 
@@ -22,6 +26,7 @@
 #include "core/commands/RemoveClipCommand.h"
 #include "core/commands/RemoveMidiNoteCommand.h"
 #include "core/commands/RemovePluginCommand.h"
+#include "core/commands/SetInstrumentCommand.h"
 #include "core/commands/SetParamCommand.h"
 #include "engine/Engine.h"
 
@@ -71,6 +76,62 @@ Rml::String formatBeats(double beats) {
 
 double snap(double beats) {
     return std::round(beats / kSnapBeats) * kSnapBeats;
+}
+
+std::string printableUidPrefix(const std::string& uid) {
+    const auto hex = [](char c) -> int {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+        return -1;
+    };
+
+    std::string text;
+    for (std::size_t i = 0; i + 1 < uid.size(); i += 2) {
+        const int hi = hex(uid[i]);
+        const int lo = hex(uid[i + 1]);
+        if (hi < 0 || lo < 0) break;
+        const int byte = (hi << 4) | lo;
+        if (byte < 32 || byte >= 127) break;
+        text.push_back(static_cast<char>(byte));
+    }
+    return text;
+}
+
+// Builds the shortest per-UID suffix that tells plugins sharing a display name
+// apart, preferring the printable text baked into the UID (e.g. "VST"/"VSE").
+std::vector<std::string> disambiguateUids(const std::vector<std::string>& uids) {
+    std::vector<std::string> bases;
+    bases.reserve(uids.size());
+    for (const std::string& uid : uids) {
+        std::string text = printableUidPrefix(uid);
+        bases.push_back(text.empty() ? uid.substr(0, 6) : std::move(text));
+    }
+
+    std::size_t maxLen = 0;
+    for (const std::string& base : bases) maxLen = std::max(maxLen, base.size());
+
+    for (std::size_t len = 3; len <= maxLen; ++len) {
+        std::set<std::string> seen;
+        bool unique = true;
+        for (const std::string& base : bases) {
+            if (base.size() < len || !seen.insert(base.substr(0, len)).second) {
+                unique = false;
+                break;
+            }
+        }
+        if (unique) {
+            std::vector<std::string> out;
+            out.reserve(bases.size());
+            for (const std::string& base : bases) out.push_back(base.substr(0, len));
+            return out;
+        }
+    }
+
+    std::vector<std::string> out;
+    out.reserve(bases.size());
+    for (std::size_t i = 0; i < bases.size(); ++i) out.push_back(std::to_string(i + 1));
+    return out;
 }
 
 } // namespace
@@ -379,8 +440,19 @@ void App::rebuildTimeline() {
         source->SetClass("slot-row", true);
         source->SetClass("source-row", true);
         source->SetId("source:" + std::to_string(track.id));
-        source->SetInnerRML("<span class=\"slot-tag\">SRC</span> Audio (clips)");
+        const std::string sourceLabel =
+            track.instrument ? ("<span class=\"slot-tag\">INST</span> " + track.instrument->name)
+                             : "<span class=\"slot-tag\">SRC</span> Audio (clips)";
+        source->SetInnerRML(sourceLabel);
         source->AddEventListener("mousedown", this);
+        if (track.instrument) {
+            Rml::ElementPtr open = document_->CreateElement("span");
+            open->SetClass("slot-open", true);
+            open->SetId("editinst:" + std::to_string(track.id));
+            open->SetInnerRML("open");
+            open->AddEventListener("mousedown", this);
+            source->AppendChild(std::move(open));
+        }
         header->AppendChild(std::move(source));
 
         for (const PluginSlot& slot : track.inserts) {
@@ -390,6 +462,14 @@ void App::rebuildTimeline() {
             insert->SetId(makeInsertId(track.id, slot.id));
             insert->SetInnerRML("<span class=\"slot-tag\">FX</span> " + slot.name);
             insert->AddEventListener("mousedown", this);
+
+            Rml::ElementPtr open = document_->CreateElement("span");
+            open->SetClass("slot-open", true);
+            open->SetId("editplugin:" + std::to_string(track.id) + ":" + std::to_string(slot.id));
+            open->SetInnerRML("open");
+            open->AddEventListener("mousedown", this);
+            insert->AppendChild(std::move(open));
+
             header->AppendChild(std::move(insert));
         }
 
@@ -784,6 +864,11 @@ void App::scanPlugins() {
         pluginHost_->scan();
         scannedPlugins_ = pluginHost_->plugins();
         std::printf("mxr: found %zu VST3 plugin(s)\n", scannedPlugins_.size());
+        for (const PluginInfo& info : scannedPlugins_) {
+            std::printf("mxr:   [%s] %s (%s)\n         uid=%s\n         path=%s\n",
+                        info.isInstrument ? "inst" : "fx", info.name.c_str(),
+                        info.vendor.c_str(), info.uid.c_str(), info.path.c_str());
+        }
         model_.plugin_status = "Plugins: " + std::to_string(scannedPlugins_.size());
     }
     model_handle_.DirtyVariable("plugin_status");
@@ -827,11 +912,30 @@ void App::buildSlotWindow() {
         swChain_->SetInnerRML("");
 
         if (slotMode_ == SlotMode::Source) {
-            Rml::ElementPtr audio = document_->CreateElement("div");
-            audio->SetClass("chain-item", true);
-            audio->SetClass("active", true);
-            audio->SetInnerRML("Audio (clips)");
-            swChain_->AppendChild(std::move(audio));
+            if (track->instrument) {
+                Rml::ElementPtr item = document_->CreateElement("div");
+                item->SetClass("chain-item", true);
+                item->SetClass("active", true);
+
+                Rml::ElementPtr label = document_->CreateElement("span");
+                label->SetClass("chain-name", true);
+                label->SetInnerRML(track->instrument->name);
+                item->AppendChild(std::move(label));
+
+                Rml::ElementPtr remove = document_->CreateElement("button");
+                remove->SetId("instrumentx:" + std::to_string(track->id));
+                remove->SetInnerRML("x");
+                remove->AddEventListener("mouseup", this);
+                item->AppendChild(std::move(remove));
+
+                swChain_->AppendChild(std::move(item));
+            } else {
+                Rml::ElementPtr audio = document_->CreateElement("div");
+                audio->SetClass("chain-item", true);
+                audio->SetClass("active", true);
+                audio->SetInnerRML("Audio (clips)");
+                swChain_->AppendChild(std::move(audio));
+            }
         } else {
             if (track->inserts.empty()) {
                 Rml::ElementPtr empty = document_->CreateElement("div");
@@ -901,26 +1005,58 @@ void App::buildBrowserList() {
         return;
     }
 
+    const bool wantInstruments = slotMode_ == SlotMode::Source;
+
+    std::vector<std::size_t> visible;
     for (std::size_t i = 0; i < scannedPlugins_.size(); ++i) {
         const PluginInfo& info = scannedPlugins_[i];
+        if (info.isInstrument != wantInstruments) continue;
 
         if (!lowered.empty()) {
             std::string hay = info.name + " " + info.vendor;
             for (char& c : hay) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
             if (hay.find(lowered) == std::string::npos) continue;
         }
+        visible.push_back(i);
+    }
+
+    if (visible.empty()) {
+        Rml::ElementPtr empty = document_->CreateElement("div");
+        empty->SetClass("sw-empty", true);
+        empty->SetInnerRML(wantInstruments ? "No instruments found." : "No effects found.");
+        swList_->AppendChild(std::move(empty));
+        return;
+    }
+
+    // Group by display name so classes that share a name get a UID suffix.
+    std::map<std::string, std::vector<std::size_t>> groups;
+    for (std::size_t i : visible) {
+        const PluginInfo& info = scannedPlugins_[i];
+        groups[info.name + "\n" + info.vendor].push_back(i);
+    }
+
+    std::map<std::size_t, std::string> suffix;
+    for (const auto& entry : groups) {
+        const std::vector<std::size_t>& members = entry.second;
+        if (members.size() < 2) continue;
+        std::vector<std::string> uids;
+        uids.reserve(members.size());
+        for (std::size_t i : members) uids.push_back(scannedPlugins_[i].uid);
+        const std::vector<std::string> labels = disambiguateUids(uids);
+        for (std::size_t m = 0; m < members.size(); ++m) suffix[members[m]] = labels[m];
+    }
+
+    for (std::size_t i : visible) {
+        const PluginInfo& info = scannedPlugins_[i];
+        std::string label = info.name;
+        const auto it = suffix.find(i);
+        if (it != suffix.end()) label += " <span class=\"muted\">(" + it->second + ")</span>";
 
         Rml::ElementPtr item = document_->CreateElement("div");
         item->SetClass("browser-item", true);
-        if (slotMode_ == SlotMode::Source) {
-            item->SetClass("disabled", true);
-            item->SetInnerRML(info.name +
-                              " <span class=\"muted\">(instrument support coming soon)</span>");
-        } else {
-            item->SetId("browser:" + std::to_string(i));
-            item->AddEventListener("mouseup", this);
-            item->SetInnerRML(info.name + " <span class=\"muted\">" + info.vendor + "</span>");
-        }
+        item->SetId("browser:" + std::to_string(i));
+        item->AddEventListener("mouseup", this);
+        item->SetInnerRML(label + " <span class=\"muted\">" + info.vendor + "</span>");
         swList_->AppendChild(std::move(item));
     }
 }
@@ -937,7 +1073,19 @@ void App::addPluginToTrack(TrackId track_id, std::size_t plugin_index) {
     slot.path = info.path;
     slot.uid = info.uid;
     slotFocus_ = slot.id;
-    undo_.perform(std::make_unique<AddPluginCommand>(track_id, std::move(slot), "Add plugin"));
+
+    if (slotMode_ == SlotMode::Source) {
+        undo_.perform(
+            std::make_unique<SetInstrumentCommand>(track_id, std::move(slot), "Set instrument"));
+    } else {
+        undo_.perform(std::make_unique<AddPluginCommand>(track_id, std::move(slot), "Add plugin"));
+    }
+}
+
+void App::removeInstrument(TrackId track_id) {
+    if (!project_.findInstrument(track_id)) return;
+    slotFocus_ = 0;
+    undo_.perform(std::make_unique<SetInstrumentCommand>(track_id, std::nullopt, "Remove instrument"));
 }
 
 void App::removePlugin(TrackId track_id, std::uint64_t slot_id) {
@@ -1077,6 +1225,22 @@ void App::ProcessEvent(Rml::Event& event) {
                 openSlotWindow(trackId, SlotMode::Plugins, slotId);
             }
             event.StopPropagation();
+        } else if (id.rfind("editinst:", 0) == 0) {
+            try {
+                const Track* track = project_.findTrack(std::stoull(id.substr(9)));
+                if (track && track->instrument) {
+                    engine_.openPluginEditor(track->instrument->id);
+                }
+            } catch (...) {
+            }
+            event.StopPropagation();
+        } else if (id.rfind("editplugin:", 0) == 0) {
+            TrackId trackId = 0;
+            std::uint64_t slotId = 0;
+            if (parseChainId(id, trackId, slotId)) {
+                engine_.openPluginEditor(slotId);
+            }
+            event.StopPropagation();
         } else if (id.rfind("track:", 0) == 0) {
             try {
                 selectTrack(std::stoull(id.substr(6)));
@@ -1095,6 +1259,14 @@ void App::ProcessEvent(Rml::Event& event) {
         if (id.rfind("browser:", 0) == 0) {
             try {
                 addPluginToTrack(slotTrack_, static_cast<std::size_t>(std::stoull(id.substr(8))));
+            } catch (...) {
+            }
+            event.StopPropagation();
+            return;
+        }
+        if (id.rfind("instrumentx:", 0) == 0) {
+            try {
+                removeInstrument(std::stoull(id.substr(12)));
             } catch (...) {
             }
             event.StopPropagation();

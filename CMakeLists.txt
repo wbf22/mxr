@@ -103,9 +103,18 @@ if(MXR_BUILD_PLUGINS)
     set(_vst3_module_src ${vst3sdk_SOURCE_DIR}/public.sdk/source/vst/hosting/module_linux.cpp)
   endif()
 
+  # Plugin editor hosting is only implemented for macOS for now; elsewhere the
+  # editor API is a no-op stub.
+  if(APPLE)
+    set(_vst3_editor_src src/plugins/vst3/Vst3EditorMac.mm)
+  else()
+    set(_vst3_editor_src src/plugins/vst3/Vst3EditorStub.cpp)
+  endif()
+
   add_library(mxr_vst3 STATIC
     src/plugins/vst3/Vst3PluginHost.cpp
     src/plugins/vst3/Vst3PluginInstance.cpp
+    ${_vst3_editor_src}
     ${_vst3_module_src}
   )
   target_link_libraries(mxr_vst3 PUBLIC mxr_core PRIVATE sdk_hosting)

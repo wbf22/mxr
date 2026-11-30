@@ -15,6 +15,7 @@ struct PluginInfo {
     std::string format;
     std::string path;
     std::string uid;
+    bool isInstrument = false;
 };
 
 class PluginHost {

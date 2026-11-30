@@ -79,6 +79,7 @@ private:
     void buildBrowserList();
     void addPluginToTrack(TrackId track_id, std::size_t plugin_index);
     void removePlugin(TrackId track_id, std::uint64_t slot_id);
+    void removeInstrument(TrackId track_id);
     void movePlugin(TrackId track_id, std::uint64_t slot_id, int delta);
     void selectTrack(TrackId track_id);
 

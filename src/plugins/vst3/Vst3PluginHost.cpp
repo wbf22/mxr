@@ -24,12 +24,22 @@ void Vst3PluginHost::scan() {
         if (!module) continue;
 
         const VST3::Hosting::PluginFactory& factory = module->getFactory();
-        bool hasEffects = false;
+        bool hasUsable = false;
         for (const VST3::Hosting::ClassInfo& cls : factory.classInfos()) {
-            if (cls.category() != kVstAudioEffectClass) continue;
+            const std::string& category = cls.category();
+            // VST3 reports "Audio Module Class" as the category for both effects
+            // and instruments; the instrument/effect split lives in the primary
+            // subcategory (e.g. "Instrument|Synth" vs "Fx|Reverb").
+            const VST3::Hosting::ClassInfo::SubCategories& subCategories = cls.subCategories();
+            const bool isInstrument = subCategories.empty()
+                                          ? category.find("Instrument") != std::string::npos
+                                          : subCategories.front() == "Instrument";
+            if (category != kVstAudioEffectClass && !isInstrument) continue;
 
+            // Dedup by class UID: the same bundle can be installed in both the
+            // user and system VST3 folders, yielding identical classes.
             const std::string uid = cls.ID().toString();
-            if (!seen.insert(path + "#" + uid).second) continue;
+            if (!seen.insert(uid).second) continue;
 
             PluginInfo info;
             info.id = "vst3:" + uid;
@@ -38,11 +48,12 @@ void Vst3PluginHost::scan() {
             info.vendor = cls.vendor();
             info.format = "VST3";
             info.path = path;
+            info.isInstrument = isInstrument;
             plugins_.push_back(std::move(info));
-            hasEffects = true;
+            hasUsable = true;
         }
 
-        if (hasEffects) {
+        if (hasUsable) {
             modules_[path] = std::move(module);
         }
     }
@@ -54,7 +65,8 @@ std::unique_ptr<AudioNode> Vst3PluginHost::createInstance(const PluginInfo& info
                                                           int maxBlockSize) {
     auto it = modules_.find(info.path);
     if (it == modules_.end()) return nullptr;
-    return createVst3PluginInstance(it->second, info.uid, sampleRate, maxBlockSize);
+    return createVst3PluginInstance(it->second, info.uid, sampleRate, maxBlockSize,
+                                    info.isInstrument);
 }
 
 } // namespace mxr

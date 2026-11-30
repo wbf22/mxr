@@ -27,16 +27,17 @@ struct RenderClip {
 };
 
 struct RenderMidiNote {
-    double frequency = 440.0;
+    int pitch = 60;
+    float velocity = 1.0f;
     double startBeats = 0.0;
     double lengthBeats = 0.25;
-    float gain = 0.3f;
 };
 
 struct RenderTrack {
     TrackId id = 0;
     std::vector<RenderClip> clips;
     std::vector<RenderMidiNote> notes;
+    AudioNode* instrument = nullptr;
     std::vector<AudioNode*> inserts;
     mutable std::atomic<float> gain{1.0f};
 };
@@ -67,6 +68,10 @@ public:
     void setTrackGain(TrackId id, float gain);
     void syncTrackGains(const Project& project);
 
+    // Opens/closes a hosted plugin's native editor window (control thread).
+    bool openPluginEditor(std::uint64_t slotId);
+    void closePluginEditor(std::uint64_t slotId);
+
     void setPluginHost(PluginHost* host) { pluginHost_ = host; }
 
 private:
@@ -78,7 +83,11 @@ private:
 
     void render(float* interleaved, int channels, int frames);
     void renderTrackSources(const RenderTrack& track, double segmentStartFrame, int frames,
-                            double framesPerBeat, float* const* scratch);
+                            double framesPerBeat, float* const* scratch, bool synthMidi);
+    void renderInstrumentMidi(const RenderTrack& track, double segmentStartFrame, int frames,
+                              double framesPerBeat, const ProcessContext& ctx);
+    void renderIdle(float* interleaved, int channels, int frames);
+    void flushNotesOff(float* interleaved, int channels, int frames);
     void collectGarbage(std::uint64_t generation);
 
     Project& project_;
@@ -86,6 +95,7 @@ private:
     ma_device* device_ = nullptr;
     double sampleRate_ = 48000.0;
     bool running_ = false;
+    bool wasPlaying_ = false;
 
     std::atomic<const RenderPlan*> plan_{nullptr};
     std::vector<std::pair<const RenderPlan*, std::uint64_t>> retired_;

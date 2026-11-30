@@ -47,6 +47,11 @@ public:
     bool removeClip(TrackId trackId, ClipId clipId);
     bool moveClip(ClipId clipId, TrackId targetTrackId, double startBeats);
 
+    bool setInstrument(TrackId trackId, const PluginSlot& slot);
+    bool removeInstrument(TrackId trackId);
+    PluginSlot* findInstrument(TrackId trackId);
+    const PluginSlot* findInstrument(TrackId trackId) const;
+
     bool addPlugin(TrackId trackId, const PluginSlot& slot);
     bool insertPlugin(TrackId trackId, std::size_t index, const PluginSlot& slot);
     bool removePlugin(TrackId trackId, std::uint64_t slotId);

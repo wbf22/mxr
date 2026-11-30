@@ -155,6 +155,19 @@ button.primary:hover {
 	border: 1px #3a5bd0;
 }
 
+.slot-open {
+	float: right;
+	font-size: 9px;
+	color: #8ab4ff;
+	padding: 0 3px;
+	border: 1px #3a5bd0;
+}
+
+.slot-open:hover {
+	color: #ffffff;
+	background: #3a5bd0;
+}
+
 .add-plugin-row {
 	color: #9aa0b5;
 	border: 1px #454b63;

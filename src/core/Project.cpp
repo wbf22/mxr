@@ -114,6 +114,32 @@ bool Project::moveClip(ClipId clipId, TrackId targetTrackId, double startBeats) 
     return true;
 }
 
+bool Project::setInstrument(TrackId trackId, const PluginSlot& slot) {
+    Track* track = findTrack(trackId);
+    if (!track) return false;
+    track->instrument = slot;
+    markChanged();
+    return true;
+}
+
+bool Project::removeInstrument(TrackId trackId) {
+    Track* track = findTrack(trackId);
+    if (!track || !track->instrument) return false;
+    track->instrument.reset();
+    markChanged();
+    return true;
+}
+
+PluginSlot* Project::findInstrument(TrackId trackId) {
+    Track* track = findTrack(trackId);
+    return (track && track->instrument) ? &*track->instrument : nullptr;
+}
+
+const PluginSlot* Project::findInstrument(TrackId trackId) const {
+    const Track* track = findTrack(trackId);
+    return (track && track->instrument) ? &*track->instrument : nullptr;
+}
+
 bool Project::addPlugin(TrackId trackId, const PluginSlot& slot) {
     Track* track = findTrack(trackId);
     if (!track) return false;

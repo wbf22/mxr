@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <fstream>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -18,6 +19,7 @@
 #include "core/commands/MoveClipCommand.h"
 #include "core/commands/RemoveClipCommand.h"
 #include "core/commands/RemoveMidiNoteCommand.h"
+#include "core/commands/SetInstrumentCommand.h"
 #include "core/commands/SetParamCommand.h"
 #include "engine/AudioAsset.h"
 
@@ -216,6 +218,57 @@ TEST_CASE("removing a midi note is undoable") {
     REQUIRE(project.findMidiNote(trackId, clipId, noteId) != nullptr);
     CHECK(project.findMidiNote(trackId, clipId, noteId)->pitch == 60);
     CHECK(project.findMidiNote(trackId, clipId, noteId)->startBeats == doctest::Approx(0.5));
+}
+
+TEST_CASE("setting a track instrument is undoable") {
+    Project project;
+    const TrackId trackId = project.tracks().front().id;
+
+    UndoStack undo(project);
+    PluginSlot slot;
+    slot.id = project.allocId();
+    slot.pluginId = "vst3:synth";
+    slot.name = "Synth";
+
+    undo.perform(std::make_unique<SetInstrumentCommand>(trackId, slot));
+    REQUIRE(project.findInstrument(trackId) != nullptr);
+    CHECK(project.findInstrument(trackId)->name == "Synth");
+
+    undo.undo();
+    CHECK(project.findInstrument(trackId) == nullptr);
+
+    undo.redo();
+    REQUIRE(project.findInstrument(trackId) != nullptr);
+    CHECK(project.findInstrument(trackId)->pluginId == "vst3:synth");
+}
+
+TEST_CASE("replacing and clearing an instrument is undoable") {
+    Project project;
+    const TrackId trackId = project.tracks().front().id;
+
+    UndoStack undo(project);
+    PluginSlot first;
+    first.id = project.allocId();
+    first.name = "First";
+    PluginSlot second;
+    second.id = project.allocId();
+    second.name = "Second";
+
+    undo.perform(std::make_unique<SetInstrumentCommand>(trackId, first));
+    undo.perform(std::make_unique<SetInstrumentCommand>(trackId, second));
+    REQUIRE(project.findInstrument(trackId) != nullptr);
+    CHECK(project.findInstrument(trackId)->name == "Second");
+
+    undo.undo();
+    REQUIRE(project.findInstrument(trackId) != nullptr);
+    CHECK(project.findInstrument(trackId)->name == "First");
+
+    undo.perform(std::make_unique<SetInstrumentCommand>(trackId, std::nullopt));
+    CHECK(project.findInstrument(trackId) == nullptr);
+
+    undo.undo();
+    REQUIRE(project.findInstrument(trackId) != nullptr);
+    CHECK(project.findInstrument(trackId)->name == "First");
 }
 
 TEST_CASE("structural changes bump the project revision") {

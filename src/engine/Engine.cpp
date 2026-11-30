@@ -80,7 +80,7 @@ void Engine::dataCallback(ma_device* device, void* output, const void* /*input*/
 }
 
 void Engine::renderTrackSources(const RenderTrack& track, double segmentStartFrame, int frames,
-                                double framesPerBeat, float* const* scratch) {
+                                double framesPerBeat, float* const* scratch, bool synthMidi) {
     const double segmentEndFrame = segmentStartFrame + frames;
 
     for (const RenderClip& clip : track.clips) {
@@ -111,7 +111,10 @@ void Engine::renderTrackSources(const RenderTrack& track, double segmentStartFra
         }
     }
 
+    if (!synthMidi) return;
+
     for (const RenderMidiNote& note : track.notes) {
+        const double frequency = midiFrequency(note.pitch);
         const double noteStart = note.startBeats * framesPerBeat;
         const double noteEnd = noteStart + note.lengthBeats * framesPerBeat;
         if (noteEnd <= segmentStartFrame || noteStart >= segmentEndFrame) continue;
@@ -122,7 +125,7 @@ void Engine::renderTrackSources(const RenderTrack& track, double segmentStartFra
         const long long last = static_cast<long long>(
             std::min(static_cast<double>(frames), std::floor(noteEnd - segmentStartFrame)));
         const double fadeFrames = std::min(0.005 * sampleRate_, noteFrames * 0.5);
-        const float gain = note.gain;
+        const float gain = 0.3f * note.velocity;
 
         for (long long i = first; i < last; ++i) {
             const double pos = segmentStartFrame + static_cast<double>(i) - noteStart;
@@ -135,9 +138,122 @@ void Engine::renderTrackSources(const RenderTrack& track, double segmentStartFra
                 }
             }
             const float sample = static_cast<float>(
-                gain * envelope * std::sin(kTwoPi * note.frequency * pos / sampleRate_));
+                gain * envelope * std::sin(kTwoPi * frequency * pos / sampleRate_));
             scratch[0][i] += sample;
             scratch[1][i] += sample;
+        }
+    }
+}
+
+void Engine::renderInstrumentMidi(const RenderTrack& track, double segmentStartFrame, int frames,
+                                  double framesPerBeat, const ProcessContext& ctx) {
+    if (!track.instrument || !track.instrument->acceptsMidi()) return;
+
+    constexpr int kMaxEvents = 512;
+    MidiEvent events[kMaxEvents];
+    int count = 0;
+    const double segmentEndFrame = segmentStartFrame + frames;
+
+    for (const RenderMidiNote& note : track.notes) {
+        if (count + 2 > kMaxEvents) break;
+        const double noteStart = note.startBeats * framesPerBeat;
+        const double noteEnd = noteStart + note.lengthBeats * framesPerBeat;
+
+        if (noteStart >= segmentStartFrame && noteStart < segmentEndFrame) {
+            MidiEvent e;
+            e.type = MidiEvent::Type::NoteOn;
+            e.pitch = note.pitch;
+            e.velocity = note.velocity;
+            e.sampleOffset = static_cast<int>(noteStart - segmentStartFrame);
+            events[count++] = e;
+        }
+        if (noteEnd >= segmentStartFrame && noteEnd < segmentEndFrame) {
+            MidiEvent e;
+            e.type = MidiEvent::Type::NoteOff;
+            e.pitch = note.pitch;
+            e.velocity = 0.0f;
+            e.sampleOffset = static_cast<int>(noteEnd - segmentStartFrame);
+            events[count++] = e;
+        }
+    }
+
+    if (count > 0) track.instrument->processMidi(ctx, events, count);
+}
+
+void Engine::renderIdle(float* interleaved, int channels, int frames) {
+    const RenderPlan* plan = plan_.load(std::memory_order_acquire);
+    if (!plan) return;
+
+    const double tempo = project_.transport().tempo.load();
+    const double positionBeats = project_.transport().positionBeats.load();
+    const double framesPerBeat = tempo > 0.0 ? sampleRate_ * 60.0 / tempo : 0.0;
+    const double blockStartFrame = positionBeats * framesPerBeat;
+
+    for (int base = 0; base < frames; base += kScratchFrames) {
+        const int count = std::min(kScratchFrames, frames - base);
+        float* scratch[kScratchChannels] = {scratch_[0].data(), scratch_[1].data()};
+
+        for (const auto& track : plan->tracks) {
+            if (!track->instrument && track->inserts.empty()) continue;
+
+            std::memset(scratch[0], 0, sizeof(float) * static_cast<std::size_t>(count));
+            std::memset(scratch[1], 0, sizeof(float) * static_cast<std::size_t>(count));
+
+            ProcessContext ctx;
+            ctx.sampleRate = sampleRate_;
+            ctx.blockSize = count;
+            ctx.positionBeats = positionBeats;
+            ctx.beatsPerBlock = framesPerBeat > 0.0 ? count / framesPerBeat : 0.0;
+            ctx.tempo = tempo;
+            ctx.samplePosition = blockStartFrame + base;
+            ctx.playing = false;
+
+            if (track->instrument) {
+                track->instrument->process(ctx, scratch, kScratchChannels, count);
+            }
+            for (AudioNode* insert : track->inserts) {
+                if (insert) insert->process(ctx, scratch, kScratchChannels, count);
+            }
+
+            const float gain = track->gain.load(std::memory_order_relaxed);
+            for (int i = 0; i < count; ++i) {
+                interleaved[(base + i) * channels] += scratch[0][i] * gain;
+                if (channels > 1) {
+                    interleaved[(base + i) * channels + 1] += scratch[1][i] * gain;
+                }
+            }
+        }
+    }
+}
+
+void Engine::flushNotesOff(float* interleaved, int channels, int frames) {
+    const RenderPlan* plan = plan_.load(std::memory_order_acquire);
+    if (!plan || frames <= 0) return;
+
+    const int count = std::min(frames, kScratchFrames);
+    float* scratch[kScratchChannels] = {scratch_[0].data(), scratch_[1].data()};
+    const double tempo = project_.transport().tempo.load();
+
+    for (const auto& track : plan->tracks) {
+        if (!track->instrument) continue;
+
+        track->instrument->allNotesOff();
+        std::memset(scratch[0], 0, sizeof(float) * static_cast<std::size_t>(count));
+        std::memset(scratch[1], 0, sizeof(float) * static_cast<std::size_t>(count));
+
+        ProcessContext ctx;
+        ctx.sampleRate = sampleRate_;
+        ctx.blockSize = count;
+        ctx.tempo = tempo;
+        ctx.playing = false;
+        track->instrument->process(ctx, scratch, kScratchChannels, count);
+
+        const float gain = track->gain.load(std::memory_order_relaxed);
+        for (int i = 0; i < count; ++i) {
+            interleaved[i * channels] += scratch[0][i] * gain;
+            if (channels > 1) {
+                interleaved[i * channels + 1] += scratch[1][i] * gain;
+            }
         }
     }
 }
@@ -146,7 +262,18 @@ void Engine::render(float* interleaved, int channels, int frames) {
     audioBlocks_.fetch_add(1, std::memory_order_release);
 
     Transport& transport = project_.transport();
-    if (!transport.playing.load()) return;
+    if (!transport.playing.load()) {
+        if (wasPlaying_) {
+            wasPlaying_ = false;
+            flushNotesOff(interleaved, channels, frames);
+            return;
+        }
+        // Instruments stay live while stopped so plugin editors and on-screen
+        // keyboards produce sound; timeline notes/clips are not played.
+        renderIdle(interleaved, channels, frames);
+        return;
+    }
+    wasPlaying_ = true;
 
     const double tempo = transport.tempo.load();
     if (tempo <= 0.0) return;
@@ -166,8 +293,6 @@ void Engine::render(float* interleaved, int channels, int frames) {
                 std::memset(scratch[0], 0, sizeof(float) * static_cast<std::size_t>(count));
                 std::memset(scratch[1], 0, sizeof(float) * static_cast<std::size_t>(count));
 
-                renderTrackSources(*track, segmentStartFrame, count, framesPerBeat, scratch);
-
                 ProcessContext ctx;
                 ctx.sampleRate = sampleRate_;
                 ctx.blockSize = count;
@@ -176,6 +301,15 @@ void Engine::render(float* interleaved, int channels, int frames) {
                 ctx.tempo = tempo;
                 ctx.samplePosition = segmentStartFrame;
                 ctx.playing = true;
+
+                if (track->instrument) {
+                    renderInstrumentMidi(*track, segmentStartFrame, count, framesPerBeat, ctx);
+                    track->instrument->process(ctx, scratch, kScratchChannels, count);
+                }
+
+                renderTrackSources(*track, segmentStartFrame, count, framesPerBeat, scratch,
+                                   track->instrument == nullptr);
+
                 for (AudioNode* insert : track->inserts) {
                     if (insert) insert->process(ctx, scratch, kScratchChannels, count);
                 }
@@ -210,6 +344,25 @@ void Engine::rebuildPlan(const Project& project) {
     auto* next = new RenderPlan();
     next->tracks.reserve(project.tracks().size());
 
+    // Instances outlive removal: old plans may still reference them for a callback.
+    auto ensureInstance = [&](const PluginSlot& slot, bool isInstrument) -> AudioNode* {
+        auto it = pluginInstances_.find(slot.id);
+        if (it == pluginInstances_.end() && pluginHost_) {
+            PluginInfo info;
+            info.id = slot.pluginId;
+            info.name = slot.name;
+            info.format = "VST3";
+            info.path = slot.path;
+            info.uid = slot.uid;
+            info.isInstrument = isInstrument;
+            auto instance = pluginHost_->createInstance(info, sampleRate_, kScratchFrames);
+            if (instance) {
+                it = pluginInstances_.emplace(slot.id, std::move(instance)).first;
+            }
+        }
+        return it != pluginInstances_.end() ? it->second.get() : nullptr;
+    };
+
     for (const Track& track : project.tracks()) {
         auto renderTrack = std::make_unique<RenderTrack>();
         renderTrack->id = track.id;
@@ -221,10 +374,10 @@ void Engine::rebuildPlan(const Project& project) {
             if (clip.type == ClipType::Midi) {
                 for (const MidiNote& note : clip.notes) {
                     RenderMidiNote renderNote;
-                    renderNote.frequency = midiFrequency(note.pitch);
+                    renderNote.pitch = note.pitch;
+                    renderNote.velocity = note.velocity > 0.0f ? note.velocity : 1.0f;
                     renderNote.startBeats = clip.startBeats + note.startBeats;
                     renderNote.lengthBeats = note.lengthBeats;
-                    renderNote.gain = 0.3f * (note.velocity > 0.0f ? note.velocity : 1.0f);
                     renderTrack->notes.push_back(renderNote);
                 }
                 continue;
@@ -241,23 +394,13 @@ void Engine::rebuildPlan(const Project& project) {
             renderTrack->clips.push_back(std::move(renderClip));
         }
 
-        // Instances outlive removal: old plans may still reference them for a callback.
+        if (track.instrument) {
+            renderTrack->instrument = ensureInstance(*track.instrument, true);
+        }
+
         for (const PluginSlot& slot : track.inserts) {
-            auto it = pluginInstances_.find(slot.id);
-            if (it == pluginInstances_.end() && pluginHost_) {
-                PluginInfo info;
-                info.id = slot.pluginId;
-                info.name = slot.name;
-                info.format = "VST3";
-                info.path = slot.path;
-                info.uid = slot.uid;
-                auto instance = pluginHost_->createInstance(info, sampleRate_, kScratchFrames);
-                if (instance) {
-                    it = pluginInstances_.emplace(slot.id, std::move(instance)).first;
-                }
-            }
-            if (it != pluginInstances_.end()) {
-                renderTrack->inserts.push_back(it->second.get());
+            if (AudioNode* node = ensureInstance(slot, false)) {
+                renderTrack->inserts.push_back(node);
             }
         }
 
@@ -270,6 +413,20 @@ void Engine::rebuildPlan(const Project& project) {
         retired_.emplace_back(old, generation);
     }
     collectGarbage(generation);
+}
+
+bool Engine::openPluginEditor(std::uint64_t slotId) {
+    auto it = pluginInstances_.find(slotId);
+    if (it == pluginInstances_.end()) {
+        rebuildPlan(project_);
+        it = pluginInstances_.find(slotId);
+    }
+    return it != pluginInstances_.end() && it->second->openEditor();
+}
+
+void Engine::closePluginEditor(std::uint64_t slotId) {
+    auto it = pluginInstances_.find(slotId);
+    if (it != pluginInstances_.end()) it->second->closeEditor();
 }
 
 void Engine::setTrackGain(TrackId id, float gain) {
