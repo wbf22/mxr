@@ -59,6 +59,7 @@ public:
     PluginSlot* findPlugin(TrackId trackId, std::uint64_t slotId);
 
     bool addMidiNote(TrackId trackId, ClipId clipId, const MidiNote& note);
+    bool updateMidiNote(TrackId trackId, ClipId clipId, const MidiNote& note);
     bool removeMidiNote(TrackId trackId, ClipId clipId, std::uint64_t noteId);
     MidiNote* findMidiNote(TrackId trackId, ClipId clipId, std::uint64_t noteId);
 

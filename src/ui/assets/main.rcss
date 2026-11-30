@@ -339,6 +339,7 @@ button.primary:hover {
 	left: 50%;
 	top: 90px;
 	margin-left: -290px;
+	width: 580px;
 	background: #1b1d27;
 	border: 1px #454b63;
 	padding: 10px;
@@ -532,6 +533,7 @@ scrollbarcorner {
 
 .pr-key {
 	height: 15px;
+	box-sizing: border-box;
 	background: #d8dae4;
 	border-bottom: 1px #aaadba;
 	color: #333;
@@ -542,6 +544,33 @@ scrollbarcorner {
 .pr-key.black {
 	background: #2a2d3a;
 	color: #888;
+}
+
+#pr-scroll {
+	flex: 1;
+	overflow: hidden;
+}
+
+#pr-ruler {
+	position: relative;
+	height: 18px;
+	box-sizing: border-box;
+	background: #191b24;
+	border-bottom: 1px #2a2d3a;
+}
+
+.pr-bar-label {
+	position: absolute;
+	top: 2px;
+	font-size: 9px;
+	color: #8b90a6;
+}
+
+.pr-key-spacer {
+	height: 18px;
+	box-sizing: border-box;
+	background: #10121a;
+	border-bottom: 1px #2a2d3a;
 }
 
 #pr-grid {
@@ -577,4 +606,9 @@ scrollbarcorner {
 
 .pr-note:hover {
 	background: #5b78d8;
+}
+
+.pr-note.selected {
+	background: #ffd166;
+	border: 1px #fff3c4;
 }

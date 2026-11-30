@@ -197,6 +197,17 @@ bool Project::addMidiNote(TrackId trackId, ClipId clipId, const MidiNote& note) 
     return true;
 }
 
+bool Project::updateMidiNote(TrackId trackId, ClipId clipId, const MidiNote& note) {
+    Clip* clip = findClip(trackId, clipId);
+    if (!clip) return false;
+    auto it = std::find_if(clip->notes.begin(), clip->notes.end(),
+                           [&note](const MidiNote& n) { return n.id == note.id; });
+    if (it == clip->notes.end()) return false;
+    *it = note;
+    markChanged();
+    return true;
+}
+
 bool Project::removeMidiNote(TrackId trackId, ClipId clipId, std::uint64_t noteId) {
     Clip* clip = findClip(trackId, clipId);
     if (!clip) return false;

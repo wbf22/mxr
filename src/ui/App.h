@@ -50,7 +50,15 @@ public:
     void ProcessEvent(Rml::Event& event) override;
 
 private:
-    enum class DragMode { None, Seek, Clip, Fader };
+    enum class DragMode {
+        None,
+        Seek,
+        Clip,
+        Fader,
+        MidiMove,
+        MidiResizeLeft,
+        MidiResizeRight
+    };
     enum class SlotMode { None, Source, Plugins };
 
     bool init();
@@ -101,11 +109,17 @@ private:
     void toggleKeyboard();
     void appendWaveform(Rml::Element* clip_element, const Clip& clip);
     const std::vector<float>& peaksForSource(const std::string& source);
+    Rml::Element* appendRecordingNote(int pitch, double start_beat, double length_beats);
 
     void openPianoRoll(TrackId track_id, ClipId clip_id);
     void closePianoRoll();
     void buildPianoRoll();
     void handleGridDoubleClick(Rml::Element* target, float mouse_x, float mouse_y);
+    void beginNoteDrag(Rml::Element* element, float mouse_x, float mouse_y);
+    void updateNoteDrag(float mouse_x, float mouse_y);
+    void endNoteDrag();
+    void selectNote(std::uint64_t note_id);
+    void deleteSelectedNote();
 
     static bool parseClipId(const Rml::String& element_id, TrackId& track_id, ClipId& clip_id);
     static bool parseFaderId(const Rml::String& element_id, TrackId& track_id);
@@ -134,6 +148,16 @@ private:
     Rml::Element* pianoRoll_ = nullptr;
     Rml::Element* prKeys_ = nullptr;
     Rml::Element* prGrid_ = nullptr;
+    Rml::Element* prScroll_ = nullptr;
+    Rml::Element* prRuler_ = nullptr;
+    int prTotalSteps_ = 16;
+
+    std::uint64_t selectedNote_ = 0;
+    std::uint64_t dragNoteId_ = 0;
+    Rml::Element* dragNoteElement_ = nullptr;
+    MidiNote dragNoteOriginal_;
+    MidiNote dragNotePending_;
+    double dragNoteGrabBeats_ = 0.0;
     Rml::Element* slotWindow_ = nullptr;
     Rml::Element* swTitle_ = nullptr;
     Rml::Element* swChain_ = nullptr;
@@ -167,6 +191,7 @@ private:
     double recordingStartBeat_ = 0.0;
     std::vector<MidiNote> recordingNotes_;
     std::map<int, std::pair<double, float>> activeNotes_;
+    std::map<int, Rml::Element*> recordingActiveElements_;
     Rml::Element* recordingClipElement_ = nullptr;
 
     Rml::Element* keyboardWindow_ = nullptr;

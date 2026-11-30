@@ -58,7 +58,10 @@
 		</div>
 		<div id="pr-body">
 			<div id="pr-keys"></div>
-			<div id="pr-grid"></div>
+			<div id="pr-scroll">
+				<div id="pr-ruler"></div>
+				<div id="pr-grid"></div>
+			</div>
 		</div>
 	</div>
 </body>
