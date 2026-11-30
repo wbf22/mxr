@@ -17,6 +17,15 @@ struct Transport {
     bool metronome = false;
 };
 
+// A time signature change taking effect at `positionBeats` and remaining in
+// effect until the next change (or the end of the timeline). Distances are in
+// quarter-note beats, so a bar spans `numerator * 4 / denominator` beats.
+struct TimeSignature {
+    double positionBeats = 0.0;
+    int numerator = 4;
+    int denominator = 4;
+};
+
 class Project {
 public:
     Project();
@@ -29,6 +38,20 @@ public:
 
     std::vector<Track>& tracks() { return tracks_; }
     const std::vector<Track>& tracks() const { return tracks_; }
+
+    // Sorted time signature map; always contains at least one entry at position 0.
+    const std::vector<TimeSignature>& timeSignatures() const { return timeSignatures_; }
+
+    // Inserts a change at (approximately) `positionBeats`, replacing an existing
+    // one at the same spot. Returns false if nothing changed.
+    bool setTimeSignature(double positionBeats, int numerator, int denominator);
+    // Removes the change at `positionBeats`; the initial signature (beat 0) and
+    // missing entries are left untouched. Returns false if nothing was removed.
+    bool removeTimeSignature(double positionBeats);
+    // The signature in effect at `beats` (defaults to 4/4 before the first change).
+    TimeSignature timeSignatureAt(double beats) const;
+    // Replaces the whole map, normalizing order and guaranteeing a beat-0 entry.
+    void resetTimeSignatures(std::vector<TimeSignature> signatures);
 
     Track* findTrack(TrackId id);
     const Track* findTrack(TrackId id) const;
@@ -75,6 +98,7 @@ private:
     ParameterStore params_;
     Transport transport_;
     std::vector<Track> tracks_;
+    std::vector<TimeSignature> timeSignatures_ = {{0.0, 4, 4}};
     std::uint64_t nextId_ = 1;
     std::uint64_t revision_ = 1;
 };

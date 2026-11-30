@@ -21,6 +21,7 @@
 #include "core/commands/RemoveMidiNoteCommand.h"
 #include "core/commands/SetInstrumentCommand.h"
 #include "core/commands/SetParamCommand.h"
+#include "core/commands/SetTimeSignatureCommand.h"
 #include "engine/AudioAsset.h"
 
 using namespace mxr;
@@ -410,6 +411,101 @@ TEST_CASE("moving a clip to another track is undoable") {
     CHECK(project.findTrack(track2)->clips.empty());
     REQUIRE(project.findTrack(track1)->clips.size() == 1);
     CHECK(project.findClip(track1, clipId) != nullptr);
+}
+
+TEST_CASE("time signature defaults to 4/4 at the start") {
+    Project project;
+    REQUIRE(project.timeSignatures().size() == 1);
+    const TimeSignature ts = project.timeSignatureAt(0.0);
+    CHECK(ts.numerator == 4);
+    CHECK(ts.denominator == 4);
+    CHECK(project.timeSignatureAt(64.0).numerator == 4);
+}
+
+TEST_CASE("time signature changes are ordered and take effect until the next change") {
+    Project project;
+    UndoStack undo(project);
+
+    undo.perform(std::make_unique<SetTimeSignatureCommand>(8.0, 3, 4));
+    REQUIRE(project.timeSignatures().size() == 2);
+    CHECK(project.timeSignatureAt(0.0).numerator == 4);
+    CHECK(project.timeSignatureAt(4.0).numerator == 4);
+    CHECK(project.timeSignatureAt(8.0).numerator == 3);
+    CHECK(project.timeSignatureAt(20.0).numerator == 3);
+
+    // Inserting a change ahead of an existing one keeps the map sorted.
+    undo.perform(std::make_unique<SetTimeSignatureCommand>(4.0, 6, 8));
+    REQUIRE(project.timeSignatures().size() == 3);
+    CHECK(project.timeSignatures()[0].positionBeats == doctest::Approx(0.0));
+    CHECK(project.timeSignatures()[1].positionBeats == doctest::Approx(4.0));
+    CHECK(project.timeSignatures()[1].numerator == 6);
+    CHECK(project.timeSignatures()[1].denominator == 8);
+    CHECK(project.timeSignatures()[2].positionBeats == doctest::Approx(8.0));
+}
+
+TEST_CASE("time signature changes are undoable and redoable") {
+    Project project;
+    UndoStack undo(project);
+
+    undo.perform(std::make_unique<SetTimeSignatureCommand>(8.0, 3, 4));
+    REQUIRE(project.timeSignatures().size() == 2);
+
+    undo.undo();
+    REQUIRE(project.timeSignatures().size() == 1);
+    CHECK(project.timeSignatureAt(8.0).numerator == 4);
+
+    undo.redo();
+    REQUIRE(project.timeSignatures().size() == 2);
+    CHECK(project.timeSignatureAt(8.0).numerator == 3);
+}
+
+TEST_CASE("editing the initial time signature keeps a single beat-0 entry") {
+    Project project;
+    UndoStack undo(project);
+
+    undo.perform(std::make_unique<SetTimeSignatureCommand>(0.0, 5, 4));
+    REQUIRE(project.timeSignatures().size() == 1);
+    CHECK(project.timeSignatureAt(0.0).numerator == 5);
+
+    undo.undo();
+    REQUIRE(project.timeSignatures().size() == 1);
+    CHECK(project.timeSignatureAt(0.0).numerator == 4);
+}
+
+TEST_CASE("editing a time signature to match the previous one removes it") {
+    Project project;
+    UndoStack undo(project);
+
+    undo.perform(std::make_unique<SetTimeSignatureCommand>(4.0, 3, 4));
+    REQUIRE(project.timeSignatures().size() == 2); // 0:4/4, 4:3/4
+
+    undo.perform(std::make_unique<SetTimeSignatureCommand>(4.0, 4, 4)); // matches initial
+    REQUIRE(project.timeSignatures().size() == 1);
+    CHECK(project.timeSignatureAt(0.0).numerator == 4);
+
+    undo.undo();
+    REQUIRE(project.timeSignatures().size() == 2);
+    CHECK(project.timeSignatureAt(4.0).numerator == 3);
+    CHECK(project.timeSignatureAt(4.0).denominator == 4);
+
+    // Introducing a fresh change that already matches the previous one is a no-op.
+    project.setTimeSignature(12.0, 3, 4);
+    CHECK(project.timeSignatures().size() == 2);
+}
+
+TEST_CASE("resetTimeSignatures normalizes order and guarantees a beat-0 entry") {
+    Project project;
+    project.resetTimeSignatures({{8.0, 3, 4}, {4.0, 6, 8}});
+
+    REQUIRE(project.timeSignatures().size() == 3);
+    CHECK(project.timeSignatures()[0].positionBeats == doctest::Approx(0.0));
+    CHECK(project.timeSignatures()[0].numerator == 4);
+    CHECK(project.timeSignatures()[1].positionBeats == doctest::Approx(4.0));
+    CHECK(project.timeSignatures()[2].positionBeats == doctest::Approx(8.0));
+
+    project.clear();
+    REQUIRE(project.timeSignatures().size() == 1);
+    CHECK(project.timeSignatureAt(0.0).numerator == 4);
 }
 
 TEST_CASE("compound move-to-new-track undoes as a single step") {

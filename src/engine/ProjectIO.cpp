@@ -194,6 +194,10 @@ bool saveProject(const Project& project, const Engine& engine, const std::string
         }
         out << "key,value\n";
         out << "tempo," << num(project.transport().tempo.load()) << "\n";
+        for (const TimeSignature& ts : project.timeSignatures()) {
+            out << "timesig," << num(ts.positionBeats) << "," << ts.numerator << ","
+                << ts.denominator << "\n";
+        }
     }
 
     int index = 1;
@@ -281,8 +285,17 @@ bool loadProject(Project& project, Engine& engine, const std::string& directory,
     }
 
     double tempo = 120.0;
+    std::vector<TimeSignature> timeSignatures;
     for (const auto& row : readCsv(fs::path(directory) / "project_settings.csv")) {
-        if (row.size() >= 2 && row[0] == "tempo") tempo = toDouble(row, 1, tempo);
+        if (row.size() >= 2 && row[0] == "tempo") {
+            tempo = toDouble(row, 1, tempo);
+        } else if (row.size() >= 4 && row[0] == "timesig") {
+            TimeSignature ts;
+            ts.positionBeats = toDouble(row, 1, 0.0);
+            ts.numerator = toInt(row, 2, 4);
+            ts.denominator = toInt(row, 3, 4);
+            timeSignatures.push_back(ts);
+        }
     }
 
     std::vector<fs::path> trackDirs;
@@ -297,6 +310,7 @@ bool loadProject(Project& project, Engine& engine, const std::string& directory,
               });
 
     project.clear();
+    if (!timeSignatures.empty()) project.resetTimeSignatures(std::move(timeSignatures));
     project.transport().tempo.store(tempo);
 
     std::vector<std::pair<std::uint64_t, std::vector<std::uint8_t>>> pendingStates;

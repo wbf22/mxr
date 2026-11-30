@@ -31,6 +31,7 @@
 #include "core/commands/RemovePluginCommand.h"
 #include "core/commands/SetInstrumentCommand.h"
 #include "core/commands/SetParamCommand.h"
+#include "core/commands/SetTimeSignatureCommand.h"
 #include "engine/Engine.h"
 #include "engine/ProjectIO.h"
 #include "ui/FileDialog.h"
@@ -229,6 +230,10 @@ bool App::init() {
             applyGridDivision(event.GetParameter<Rml::String>("value", ""));
         });
     constructor.BindEventCallback(
+        "time_sig_changed", [this](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
+            applyTimeSignatureFromUi();
+        });
+    constructor.BindEventCallback(
         "remove_clip", [this](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
             removeSelectedClip();
         });
@@ -272,6 +277,7 @@ bool App::init() {
             model_.tempo = static_cast<float>(project_.transport().tempo.load());
             model_handle_.DirtyVariable("tempo");
             engine_.rebuildPlan(project_);
+            buildRulerTicks();
             rebuildTimeline();
             engine_.setArmedTrack(selectedTrack_);
             std::printf("mxr: opened %s\n", directory.c_str());
@@ -300,6 +306,10 @@ bool App::init() {
     prScroll_ = document_->GetElementById("pr-scroll");
     prRuler_ = document_->GetElementById("pr-ruler");
     prGridSelect_ = document_->GetElementById("pr-grid-select");
+    tsNumSelect_ =
+        rmlui_dynamic_cast<Rml::ElementFormControlSelect*>(document_->GetElementById("ts-num"));
+    tsDenSelect_ =
+        rmlui_dynamic_cast<Rml::ElementFormControlSelect*>(document_->GetElementById("ts-den"));
     slotWindow_ = document_->GetElementById("slot-window");
     swTitle_ = document_->GetElementById("sw-title");
     swChain_ = document_->GetElementById("sw-chain");
@@ -391,6 +401,7 @@ void App::frame() {
     syncModel();
     if (project_.revision() != lastRevision_) {
         engine_.rebuildPlan(project_);
+        buildRulerTicks();
         rebuildTimeline();
         if (pianoClip_ != 0) buildPianoRoll();
         if (slotMode_ != SlotMode::None) buildSlotWindow();
@@ -441,6 +452,37 @@ void App::syncModel() {
         model_.redo_depth = redoDepth;
         model_handle_.DirtyVariable("redo_depth");
     }
+
+    syncTimeSignatureControls();
+}
+
+void App::syncTimeSignatureControls() {
+    if (!tsNumSelect_ || !tsDenSelect_) return;
+    const TimeSignature ts =
+        project_.timeSignatureAt(project_.transport().positionBeats.load());
+    const std::string numerator = std::to_string(ts.numerator);
+    const std::string denominator = std::to_string(ts.denominator);
+    if (tsNumSelect_->GetValue() != numerator) tsNumSelect_->SetValue(numerator);
+    if (tsDenSelect_->GetValue() != denominator) tsDenSelect_->SetValue(denominator);
+}
+
+void App::applyTimeSignatureFromUi() {
+    if (!tsNumSelect_ || !tsDenSelect_) return;
+
+    int numerator = 4;
+    int denominator = 4;
+    try {
+        numerator = std::stoi(tsNumSelect_->GetValue());
+        denominator = std::stoi(tsDenSelect_->GetValue());
+    } catch (...) {
+        return;
+    }
+
+    const double position = std::max(0.0, project_.transport().positionBeats.load());
+    const TimeSignature current = project_.timeSignatureAt(position);
+    if (current.numerator == numerator && current.denominator == denominator) return;
+
+    undo_.perform(std::make_unique<SetTimeSignatureCommand>(position, numerator, denominator));
 }
 
 void App::syncTrackHeaders() {
@@ -463,28 +505,54 @@ void App::syncTrackHeaders() {
 void App::buildRulerTicks() {
     ruler_->SetInnerRML("");
 
-    const int bars = static_cast<int>(kTimelineBeats / 4.0);
-    for (int bar = 0; bar <= bars; ++bar) {
-        const double beat = bar * 4.0;
+    const auto& signatures = project_.timeSignatures();
+    std::vector<double> barPositions;
+    int barNumber = 0;
 
-        Rml::ElementPtr tick = document_->CreateElement("div");
-        tick->SetClass("tick", true);
-        tick->SetClass("bar", true);
-        tick->SetProperty("left", std::to_string(static_cast<int>(beat * kPixelsPerBeat)) + "px");
+    // Lay bars out segment by segment: each time signature defines a bar length
+    // of numerator * 4 / denominator quarter-note beats, starting at its change.
+    for (std::size_t i = 0; i < signatures.size(); ++i) {
+        const double segmentStart = std::max(0.0, signatures[i].positionBeats);
+        const double segmentEnd =
+            (i + 1 < signatures.size()) ? signatures[i + 1].positionBeats : kTimelineBeats;
+        if (segmentStart >= kTimelineBeats) break;
 
-        Rml::ElementPtr label = document_->CreateElement("div");
-        label->SetClass("tick-label", true);
-        label->SetInnerRML(std::to_string(bar));
-        tick->AppendChild(std::move(label));
+        const double barBeats = static_cast<double>(signatures[i].numerator) * 4.0 /
+                                static_cast<double>(signatures[i].denominator);
+        if (barBeats <= 0.0) continue;
 
-        ruler_->AppendChild(std::move(tick));
+        const double visibleEnd = std::min(segmentEnd, kTimelineBeats);
+        for (double beat = segmentStart; beat < visibleEnd - 1e-6; beat += barBeats) {
+            barPositions.push_back(beat);
+
+            Rml::ElementPtr tick = document_->CreateElement("div");
+            tick->SetClass("tick", true);
+            tick->SetClass("bar", true);
+            tick->SetProperty("left", px(beat * kPixelsPerBeat));
+
+            Rml::ElementPtr label = document_->CreateElement("div");
+            label->SetClass("tick-label", true);
+            label->SetInnerRML(std::to_string(barNumber));
+            tick->AppendChild(std::move(label));
+
+            ruler_->AppendChild(std::move(tick));
+            ++barNumber;
+        }
     }
 
     for (int beat = 0; beat <= static_cast<int>(kTimelineBeats); ++beat) {
-        if (beat % 4 == 0) continue;
+        bool isBar = false;
+        for (double bar : barPositions) {
+            if (std::fabs(bar - beat) < 1e-6) {
+                isBar = true;
+                break;
+            }
+        }
+        if (isBar) continue;
+
         Rml::ElementPtr tick = document_->CreateElement("div");
         tick->SetClass("tick", true);
-        tick->SetProperty("left", std::to_string(static_cast<int>(beat * kPixelsPerBeat)) + "px");
+        tick->SetProperty("left", px(beat * kPixelsPerBeat));
         ruler_->AppendChild(std::move(tick));
     }
 }
@@ -666,9 +734,10 @@ void App::updatePlayhead() {
     }
 }
 
-void App::beginSeek(float mouse_x) {
+void App::beginSeek(float mouse_x, bool snapToGrid) {
     const double left = ruler_->GetAbsoluteLeft();
-    const double beat = std::clamp((mouse_x - left) / kPixelsPerBeat, 0.0, kTimelineBeats);
+    double beat = std::clamp((mouse_x - left) / kPixelsPerBeat, 0.0, kTimelineBeats);
+    if (snapToGrid) beat = std::clamp(snap(beat), 0.0, kTimelineBeats);
     project_.transport().positionBeats.store(beat);
     dragMode_ = DragMode::Seek;
     lastPlayheadLeft_ = -1.0f;
@@ -736,10 +805,11 @@ void App::updateFader(float mouse_x) {
     faderFill_->SetProperty("width", std::to_string(static_cast<int>(ratio * 100.0f)) + "%");
 }
 
-void App::updateDrag(float mouse_x, float mouse_y) {
+void App::updateDrag(float mouse_x, float mouse_y, bool snapSeek) {
     if (dragMode_ == DragMode::Seek) {
         const double left = ruler_->GetAbsoluteLeft();
-        const double beat = std::clamp((mouse_x - left) / kPixelsPerBeat, 0.0, kTimelineBeats);
+        double beat = std::clamp((mouse_x - left) / kPixelsPerBeat, 0.0, kTimelineBeats);
+        if (snapSeek) beat = std::clamp(snap(beat), 0.0, kTimelineBeats);
         project_.transport().positionBeats.store(beat);
         lastPlayheadLeft_ = -1.0f;
         return;
@@ -2083,7 +2153,8 @@ void App::ProcessEvent(Rml::Event& event) {
             return;
         }
         if (id == "ruler") {
-            beginSeek(mouse_x);
+            const bool alt = event.GetParameter<int>("alt_key", 0) != 0;
+            beginSeek(mouse_x, !alt);
             event.StopPropagation();
         } else if (id == "newtrack") {
             addTrack();
@@ -2157,7 +2228,8 @@ void App::ProcessEvent(Rml::Event& event) {
         } else if (dragMode_ == DragMode::SelectBox) {
             updateBoxSelect(move_x, move_y);
         } else if (dragMode_ != DragMode::None) {
-            updateDrag(move_x, move_y);
+            const bool alt = event.GetParameter<int>("alt_key", 0) != 0;
+            updateDrag(move_x, move_y, !alt);
         }
     } else if (type == "mouseup") {
         releaseKeyboardNotes();

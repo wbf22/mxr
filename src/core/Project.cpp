@@ -1,6 +1,7 @@
 #include "core/Project.h"
 
 #include <algorithm>
+#include <cmath>
 #include <utility>
 
 namespace mxr {
@@ -54,6 +55,106 @@ void Project::clear() {
     params_.clear();
     transport_.playing.store(false);
     transport_.positionBeats.store(0.0);
+    timeSignatures_ = {{0.0, 4, 4}};
+    markChanged();
+}
+
+bool Project::setTimeSignature(double positionBeats, int numerator, int denominator) {
+    numerator = std::clamp(numerator, 1, 32);
+    denominator = std::clamp(denominator, 1, 32);
+    if (positionBeats < 0.0) positionBeats = 0.0;
+
+    constexpr double kEps = 1e-6;
+    bool changed = false;
+    std::size_t index = timeSignatures_.size();
+
+    for (std::size_t i = 0; i < timeSignatures_.size(); ++i) {
+        if (std::fabs(timeSignatures_[i].positionBeats - positionBeats) < kEps) {
+            index = i;
+            break;
+        }
+    }
+
+    if (index < timeSignatures_.size()) {
+        if (timeSignatures_[index].numerator != numerator ||
+            timeSignatures_[index].denominator != denominator) {
+            timeSignatures_[index].numerator = numerator;
+            timeSignatures_[index].denominator = denominator;
+            changed = true;
+        }
+    } else {
+        TimeSignature ts{positionBeats, numerator, denominator};
+        auto it = std::lower_bound(timeSignatures_.begin(), timeSignatures_.end(), ts,
+                                   [](const TimeSignature& a, const TimeSignature& b) {
+                                       return a.positionBeats < b.positionBeats;
+                                   });
+        index = static_cast<std::size_t>(it - timeSignatures_.begin());
+        timeSignatures_.insert(it, ts);
+        changed = true;
+    }
+
+    // A change that matches the one before it is redundant, so drop it. This
+    // lets editing a change back to the previous signature remove it entirely.
+    if (index > 0 && timeSignatures_[index].numerator == timeSignatures_[index - 1].numerator &&
+        timeSignatures_[index].denominator == timeSignatures_[index - 1].denominator) {
+        timeSignatures_.erase(timeSignatures_.begin() + static_cast<std::ptrdiff_t>(index));
+        changed = true;
+    }
+
+    if (changed) markChanged();
+    return changed;
+}
+
+bool Project::removeTimeSignature(double positionBeats) {
+    constexpr double kEps = 1e-6;
+    if (positionBeats < kEps) return false; // the beat-0 signature is permanent
+    auto it = std::find_if(timeSignatures_.begin(), timeSignatures_.end(),
+                           [positionBeats](const TimeSignature& ts) {
+                               return std::fabs(ts.positionBeats - positionBeats) < kEps;
+                           });
+    if (it == timeSignatures_.end()) return false;
+    timeSignatures_.erase(it);
+    markChanged();
+    return true;
+}
+
+TimeSignature Project::timeSignatureAt(double beats) const {
+    TimeSignature result;
+    for (const TimeSignature& ts : timeSignatures_) {
+        if (ts.positionBeats <= beats + 1e-9) {
+            result = ts;
+        } else {
+            break;
+        }
+    }
+    return result;
+}
+
+void Project::resetTimeSignatures(std::vector<TimeSignature> signatures) {
+    for (TimeSignature& ts : signatures) {
+        ts.numerator = std::clamp(ts.numerator, 1, 32);
+        ts.denominator = std::clamp(ts.denominator, 1, 32);
+        if (ts.positionBeats < 0.0) ts.positionBeats = 0.0;
+    }
+    std::stable_sort(signatures.begin(), signatures.end(),
+                     [](const TimeSignature& a, const TimeSignature& b) {
+                         return a.positionBeats < b.positionBeats;
+                     });
+
+    constexpr double kEps = 1e-6;
+    std::vector<TimeSignature> normalized;
+    for (const TimeSignature& ts : signatures) {
+        if (!normalized.empty() && std::fabs(normalized.back().positionBeats - ts.positionBeats) < kEps) {
+            normalized.back() = ts;
+        } else {
+            normalized.push_back(ts);
+        }
+    }
+    if (normalized.empty() || normalized.front().positionBeats > kEps) {
+        normalized.insert(normalized.begin(), TimeSignature{0.0, 4, 4});
+    }
+
+    timeSignatures_ = std::move(normalized);
     markChanged();
 }
 

@@ -9,6 +9,7 @@
 #include <vector>
 
 #include <RmlUi/Core.h>
+#include <RmlUi/Core/Elements/ElementFormControlSelect.h>
 
 #include "core/Param.h"
 #include "core/Project.h"
@@ -75,10 +76,13 @@ private:
     void rebuildTimeline();
     void updatePlayhead();
 
-    void beginSeek(float mouse_x);
+    void applyTimeSignatureFromUi();
+    void syncTimeSignatureControls();
+
+    void beginSeek(float mouse_x, bool snap);
     void beginClipDrag(Rml::Element* element, float mouse_x);
     void beginFaderDrag(Rml::Element* element, float mouse_x);
-    void updateDrag(float mouse_x, float mouse_y);
+    void updateDrag(float mouse_x, float mouse_y, bool snapSeek);
     void updateFader(float mouse_x);
     void endDrag();
 
@@ -222,6 +226,9 @@ private:
     std::map<int, std::pair<double, float>> activeNotes_;
     std::map<int, Rml::Element*> recordingActiveElements_;
     Rml::Element* recordingClipElement_ = nullptr;
+
+    Rml::ElementFormControlSelect* tsNumSelect_ = nullptr;
+    Rml::ElementFormControlSelect* tsDenSelect_ = nullptr;
 
     Rml::Element* contextMenu_ = nullptr;
     Rml::Element* keyboardWindow_ = nullptr;

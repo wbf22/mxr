@@ -41,6 +41,10 @@ div {
 	margin-right: 6px;
 }
 
+.ts-select {
+	width: 52px;
+}
+
 input {
 	width: 140px;
 }
