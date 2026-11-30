@@ -77,6 +77,10 @@ public:
     bool openPluginEditor(std::uint64_t slotId);
     void closePluginEditor(std::uint64_t slotId);
 
+    // Hosted plugin state (opaque bytes), control thread only.
+    bool pluginState(std::uint64_t slotId, std::vector<std::uint8_t>& out) const;
+    bool setPluginState(std::uint64_t slotId, const std::vector<std::uint8_t>& data);
+
     // Live MIDI: `submitMidi` is called from the OS MIDI thread and is safe to
     // call concurrently. `pollMidi` drains recorded input on the control
     // thread. The armed track's instrument is monitored on the audio thread.

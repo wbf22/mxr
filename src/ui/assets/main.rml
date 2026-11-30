@@ -15,6 +15,8 @@
 		<button data-event-click="load_file">Load</button>
 		<button data-event-click="add_tone">Tone</button>
 		<button data-event-click="add_midi">MIDI</button>
+		<button data-event-click="save_project">Save</button>
+		<button data-event-click="open_project">Open</button>
 		<span class="muted">undo {{undo_depth}} / redo {{redo_depth}}</span>
 		<button data-event-click="scan_plugins">Scan Plugins</button>
 		<button data-event-click="toggle_keyboard">Keys</button>

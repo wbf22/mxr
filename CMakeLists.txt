@@ -35,6 +35,7 @@ add_library(mxr_core
   src/core/Project.cpp
   src/engine/AudioAsset.cpp
   src/engine/Engine.cpp
+  src/engine/ProjectIO.cpp
 )
 target_include_directories(mxr_core PUBLIC src third_party)
 target_link_libraries(mxr_core PUBLIC Threads::Threads ${CMAKE_DL_LIBS})
@@ -178,6 +179,13 @@ if(MXR_BUILD_UI)
     ${rmlui_SOURCE_DIR}/Backends/RmlUi_Backend_GLFW_GL3.cpp
   )
   target_include_directories(mxr PRIVATE ${rmlui_SOURCE_DIR}/Backends)
+
+  if(APPLE)
+    target_sources(mxr PRIVATE src/ui/FileDialogMac.mm)
+    target_link_libraries(mxr PRIVATE "-framework Cocoa")
+  else()
+    target_sources(mxr PRIVATE src/ui/FileDialogStub.cpp)
+  endif()
   target_compile_definitions(mxr PRIVATE
     MXR_ASSET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/src/ui/assets"
     MXR_FONT_DIR="${rmlui_SOURCE_DIR}/Samples/assets"

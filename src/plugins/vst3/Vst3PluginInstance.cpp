@@ -1,13 +1,17 @@
 #include "plugins/vst3/Vst3PluginInstance.h"
 
+#include <algorithm>
 #include <cstdint>
+#include <cstring>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "engine/AudioNode.h"
 #include "plugins/vst3/Vst3Editor.h"
 #include "pluginterfaces/base/funknown.h"
 #include "pluginterfaces/base/funknownimpl.h"
+#include "pluginterfaces/base/ibstream.h"
 #include "pluginterfaces/base/ipluginbase.h"
 #include "pluginterfaces/vst/ivstaudioprocessor.h"
 #include "pluginterfaces/vst/ivstcomponent.h"
@@ -36,6 +40,57 @@ public:
     }
     st::tresult PLUGIN_API endEdit(vst::ParamID) SMTG_OVERRIDE { return st::kResultOk; }
     st::tresult PLUGIN_API restartComponent(st::int32) SMTG_OVERRIDE { return st::kResultOk; }
+};
+
+// A minimal in-memory IBStream used for getting/setting plugin state.
+class MemoryStream : public st::U::Implements<st::U::Directly<st::IBStream>> {
+public:
+    st::tresult PLUGIN_API read(void* buffer, st::int32 numBytes,
+                                st::int32* numBytesRead) override {
+        const std::size_t remaining =
+            pos_ < data_.size() ? data_.size() - static_cast<std::size_t>(pos_) : 0;
+        const st::int32 count =
+            static_cast<st::int32>(std::min<std::size_t>(remaining, static_cast<std::size_t>(
+                                                                        std::max(0, numBytes))));
+        if (count > 0 && buffer) {
+            std::memcpy(buffer, data_.data() + pos_, static_cast<std::size_t>(count));
+        }
+        pos_ += count;
+        if (numBytesRead) *numBytesRead = count;
+        return st::kResultOk;
+    }
+
+    st::tresult PLUGIN_API write(void* buffer, st::int32 numBytes,
+                                 st::int32* numBytesWritten) override {
+        const st::int32 count = std::max(0, numBytes);
+        if (count > 0 && buffer) {
+            const std::size_t end = static_cast<std::size_t>(pos_ + count);
+            if (end > data_.size()) data_.resize(end);
+            std::memcpy(data_.data() + pos_, buffer, static_cast<std::size_t>(count));
+        }
+        pos_ += count;
+        if (numBytesWritten) *numBytesWritten = count;
+        return st::kResultOk;
+    }
+
+    st::tresult PLUGIN_API seek(st::int64 pos, st::int32 mode, st::int64* result) override {
+        st::int64 base = 0;
+        if (mode == kIBSeekCur) base = pos_;
+        else if (mode == kIBSeekEnd) base = static_cast<st::int64>(data_.size());
+        const st::int64 target = base + pos;
+        if (target < 0) return st::kResultFalse;
+        pos_ = target;
+        if (result) *result = pos_;
+        return st::kResultOk;
+    }
+
+    st::tresult PLUGIN_API tell(st::int64* pos) override {
+        if (pos) *pos = pos_;
+        return st::kResultOk;
+    }
+
+    std::vector<std::uint8_t> data_;
+    st::int64 pos_ = 0;
 };
 
 class Vst3Instance : public AudioNode {
@@ -218,6 +273,59 @@ public:
 
     void closeEditor() override {
         if (editor_) hideVst3Editor(editor_);
+    }
+
+    bool getState(std::vector<std::uint8_t>& out) const override {
+        if (!component_) return false;
+
+        MemoryStream componentStream;
+        if (component_->getState(&componentStream) != st::kResultOk) return false;
+
+        std::vector<std::uint8_t> controllerState;
+        if (controller_) {
+            MemoryStream controllerStream;
+            if (controller_->getState(&controllerStream) == st::kResultOk) {
+                controllerState = controllerStream.data_;
+            }
+        }
+
+        const std::uint32_t componentSize =
+            static_cast<std::uint32_t>(componentStream.data_.size());
+        out.clear();
+        out.reserve(4 + componentStream.data_.size() + controllerState.size());
+        for (int i = 0; i < 4; ++i) out.push_back((componentSize >> (8 * i)) & 0xFF);
+        out.insert(out.end(), componentStream.data_.begin(), componentStream.data_.end());
+        out.insert(out.end(), controllerState.begin(), controllerState.end());
+        return true;
+    }
+
+    bool setState(const std::vector<std::uint8_t>& data) override {
+        if (!component_ || data.size() < 4) return false;
+        const std::uint32_t componentSize = static_cast<std::uint32_t>(data[0]) |
+                                            (static_cast<std::uint32_t>(data[1]) << 8) |
+                                            (static_cast<std::uint32_t>(data[2]) << 16) |
+                                            (static_cast<std::uint32_t>(data[3]) << 24);
+        if (4u + componentSize > data.size()) return false;
+
+        const auto componentBegin = data.begin() + 4;
+        const auto componentEnd = componentBegin + componentSize;
+
+        MemoryStream componentStream;
+        componentStream.data_.assign(componentBegin, componentEnd);
+        if (component_->setState(&componentStream) != st::kResultOk) return false;
+
+        if (controller_) {
+            MemoryStream syncStream;
+            syncStream.data_.assign(componentBegin, componentEnd);
+            controller_->setComponentState(&syncStream);
+
+            if (componentEnd != data.end()) {
+                MemoryStream controllerStream;
+                controllerStream.data_.assign(componentEnd, data.end());
+                controller_->setState(&controllerStream);
+            }
+        }
+        return true;
     }
 
     void prepare(double sampleRate, int blockSize) override {

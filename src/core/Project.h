@@ -43,6 +43,9 @@ public:
     Track* insertTrack(TrackId id, std::string name);
     bool removeTrack(TrackId id);
 
+    // Removes all tracks/parameters and resets transport. Used when loading.
+    void clear();
+
     bool addClip(TrackId trackId, const Clip& clip);
     bool removeClip(TrackId trackId, ClipId clipId);
     bool moveClip(ClipId clipId, TrackId targetTrackId, double startBeats);

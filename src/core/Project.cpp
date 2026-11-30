@@ -49,6 +49,14 @@ Track* Project::insertTrack(TrackId id, std::string name) {
     return &tracks_.back();
 }
 
+void Project::clear() {
+    tracks_.clear();
+    params_.clear();
+    transport_.playing.store(false);
+    transport_.positionBeats.store(0.0);
+    markChanged();
+}
+
 bool Project::removeTrack(TrackId id) {
     auto it = std::find_if(tracks_.begin(), tracks_.end(), [id](const Track& t) { return t.id == id; });
     if (it == tracks_.end()) return false;

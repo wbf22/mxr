@@ -1,5 +1,8 @@
 #pragma once
 
+#include <cstdint>
+#include <vector>
+
 namespace mxr {
 
 struct ProcessContext {
@@ -40,6 +43,10 @@ public:
     virtual bool hasEditor() const { return false; }
     virtual bool openEditor() { return false; }
     virtual void closeEditor() {}
+
+    // Serialized plugin state (opaque bytes). Control thread only.
+    virtual bool getState(std::vector<std::uint8_t>& /*out*/) const { return false; }
+    virtual bool setState(const std::vector<std::uint8_t>& /*data*/) { return false; }
 };
 
 } // namespace mxr

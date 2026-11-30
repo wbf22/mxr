@@ -450,6 +450,18 @@ void Engine::closePluginEditor(std::uint64_t slotId) {
     if (it != pluginInstances_.end()) it->second->closeEditor();
 }
 
+bool Engine::pluginState(std::uint64_t slotId, std::vector<std::uint8_t>& out) const {
+    auto it = pluginInstances_.find(slotId);
+    if (it == pluginInstances_.end()) return false;
+    return it->second->getState(out);
+}
+
+bool Engine::setPluginState(std::uint64_t slotId, const std::vector<std::uint8_t>& data) {
+    auto it = pluginInstances_.find(slotId);
+    if (it == pluginInstances_.end()) return false;
+    return it->second->setState(data);
+}
+
 void Engine::setTrackGain(TrackId id, float gain) {
     const RenderPlan* plan = plan_.load(std::memory_order_acquire);
     if (!plan) return;

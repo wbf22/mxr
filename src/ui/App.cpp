@@ -32,6 +32,8 @@
 #include "core/commands/SetInstrumentCommand.h"
 #include "core/commands/SetParamCommand.h"
 #include "engine/Engine.h"
+#include "engine/ProjectIO.h"
+#include "ui/FileDialog.h"
 
 #ifdef MXR_HAVE_VST3
 #include "plugins/vst3/Vst3PluginHost.h"
@@ -237,6 +239,42 @@ bool App::init() {
     constructor.BindEventCallback(
         "scan_plugins", [this](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
             scanPlugins();
+        });
+    constructor.BindEventCallback(
+        "save_project", [this](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
+            const std::string directory = pickFolder();
+            if (directory.empty()) return;
+            project_.transport().playing.store(false);
+            std::string error;
+            if (!saveProject(project_, engine_, directory, &error)) {
+                std::printf("mxr: save failed: %s\n", error.c_str());
+            } else {
+                std::printf("mxr: saved to %s\n", directory.c_str());
+            }
+        });
+    constructor.BindEventCallback(
+        "open_project", [this](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
+            const std::string directory = pickFolder();
+            if (directory.empty()) return;
+            project_.transport().playing.store(false);
+            std::string error;
+            if (!loadProject(project_, engine_, directory, &error)) {
+                std::printf("mxr: load failed: %s\n", error.c_str());
+                return;
+            }
+            undo_.clear();
+            selectedTrack_ = project_.tracks().empty() ? 0 : project_.tracks().front().id;
+            selectedClip_ = 0;
+            selectedNotes_.clear();
+            pianoTrack_ = pianoClip_ = 0;
+            closePianoRoll();
+            closeSlotWindow();
+            model_.tempo = static_cast<float>(project_.transport().tempo.load());
+            model_handle_.DirtyVariable("tempo");
+            engine_.rebuildPlan(project_);
+            rebuildTimeline();
+            engine_.setArmedTrack(selectedTrack_);
+            std::printf("mxr: opened %s\n", directory.c_str());
         });
     constructor.BindEventCallback(
         "toggle_keyboard", [this](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {

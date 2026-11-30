@@ -18,6 +18,8 @@ public:
     float value(ParamId id) const;
     void setValue(ParamId id, float value);
 
+    void clear() { params_.clear(); }
+
     std::size_t size() const { return params_.size(); }
     const std::vector<Param>& all() const { return params_; }
 
