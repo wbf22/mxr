@@ -207,7 +207,10 @@ private:
     bool lastPlaying_ = false;
     float lastPlayheadLeft_ = -1.0f;
 
+    double uiScale_ = 1.0;
     double pixelsPerSecond_ = 80.0;
+    double prRowHeight_ = 15.0;
+    double prPixelsPerBeat_ = 120.0;
     double timelineBeats_ = 32.0;
 
     bool tempoPending_ = false;

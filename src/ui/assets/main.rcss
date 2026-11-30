@@ -1,7 +1,7 @@
 body {
 	margin: 0;
 	font-family: LatoLatin;
-	font-size: 14px;
+	font-size: 14dp;
 	color: #e8e8ee;
 	background: #12131a;
 	width: 100%;
@@ -15,21 +15,21 @@ div {
 #topbar {
 	display: flex;
 	align-items: center;
-	height: 46px;
-	padding-left: 12px;
-	padding-right: 12px;
+	height: 46dp;
+	padding-left: 12dp;
+	padding-right: 12dp;
 	background: #1b1d27;
-	border-bottom: 1px #2a2d3a;
+	border-bottom: 1dp #2a2d3a;
 }
 
 #topbar > * {
-	margin-right: 10px;
+	margin-right: 10dp;
 }
 
 .pos {
-	font-size: 16px;
+	font-size: 16dp;
 	color: #8ab4ff;
-	width: 64px;
+	width: 64dp;
 }
 
 .muted {
@@ -38,40 +38,40 @@ div {
 
 .tempo-label {
 	color: #a9adc0;
-	margin-right: 6px;
+	margin-right: 6dp;
 }
 
 .ts-select {
-	width: 52px;
+	width: 52dp;
 }
 
 input {
-	width: 140px;
+	width: 140dp;
 }
 
 input.path {
-	width: 240px;
+	width: 240dp;
 }
 
 input.range {
-	width: 160px;
-	height: 16px;
+	width: 160dp;
+	height: 16dp;
 }
 
 input.range slidertrack {
-	height: 6px;
-	margin-top: 5px;
+	height: 6dp;
+	margin-top: 5dp;
 	background-color: #2b2f3d;
-	border: 1px #454b63;
-	border-radius: 3px;
+	border: 1dp #454b63;
+	border-radius: 3dp;
 }
 
 input.range sliderbar {
-	width: 12px;
-	height: 12px;
-	margin-top: 2px;
+	width: 12dp;
+	height: 12dp;
+	margin-top: 2dp;
 	background-color: #5773e0;
-	border-radius: 6px;
+	border-radius: 6dp;
 }
 
 input.range sliderbar:hover {
@@ -84,16 +84,16 @@ input.range sliderbar:active {
 
 input.range sliderarrowdec,
 input.range sliderarrowinc {
-	width: 0px;
-	height: 0px;
+	width: 0dp;
+	height: 0dp;
 }
 
 button {
 	background: #2e3346;
 	color: #e8e8ee;
-	border: 1px #454b63;
-	padding: 5px 12px;
-	font-size: 14px;
+	border: 1dp #454b63;
+	padding: 5dp 12dp;
+	font-size: 14dp;
 }
 
 button:hover {
@@ -102,8 +102,8 @@ button:hover {
 
 button.primary {
 	background: #3a5bd0;
-	border: 1px #5773e0;
-	width: 80px;
+	border: 1dp #5773e0;
+	width: 80dp;
 }
 
 button.primary:hover {
@@ -113,7 +113,7 @@ button.primary:hover {
 #timeline {
 	position: relative;
 	width: 100%;
-	height: 460px;
+	height: 460dp;
 	overflow: hidden;
 	background: #14161e;
 }
@@ -123,25 +123,25 @@ button.primary:hover {
 }
 
 .row-gutter {
-	width: 170px;
-	height: 28px;
+	width: 170dp;
+	height: 28dp;
 	background: #191b24;
-	border-bottom: 1px #2a2d3a;
+	border-bottom: 1dp #2a2d3a;
 }
 
 #ruler {
 	position: relative;
 	flex: 1;
-	height: 28px;
+	height: 28dp;
 	background: #191b24;
-	border-bottom: 1px #2a2d3a;
+	border-bottom: 1dp #2a2d3a;
 }
 
 .tick {
 	position: absolute;
 	top: 0;
-	width: 1px;
-	height: 28px;
+	width: 1dp;
+	height: 28dp;
 	background: #2b2f3d;
 }
 
@@ -151,9 +151,9 @@ button.primary:hover {
 
 .tick-label {
 	position: absolute;
-	left: 4px;
-	top: 4px;
-	font-size: 11px;
+	left: 4dp;
+	top: 4dp;
+	font-size: 11dp;
 	color: #8b90a6;
 }
 
@@ -162,9 +162,9 @@ button.primary:hover {
 }
 
 .track-header {
-	width: 170px;
+	width: 170dp;
 	background: #1b1d27;
-	border-bottom: 1px #23262f;
+	border-bottom: 1dp #23262f;
 }
 
 .track-header.selected {
@@ -172,9 +172,9 @@ button.primary:hover {
 }
 
 .slot-row {
-	margin: 2px 10px 4px 10px;
-	padding: 3px 6px;
-	font-size: 11px;
+	margin: 2dp 10dp 4dp 10dp;
+	padding: 3dp 6dp;
+	font-size: 11dp;
 	color: #e8e8ee;
 	background: #23262f;
 }
@@ -185,21 +185,21 @@ button.primary:hover {
 
 .slot-tag {
 	color: #8ab4ff;
-	font-size: 9px;
-	margin-right: 4px;
+	font-size: 9dp;
+	margin-right: 4dp;
 }
 
 .source-row {
 	background: #263a52;
-	border: 1px #3a5bd0;
+	border: 1dp #3a5bd0;
 }
 
 .rec-btn {
-	font-size: 9px;
+	font-size: 9dp;
 	color: #c86b6b;
-	border: 1px #7a3b3b;
-	padding: 1px 4px;
-	margin-right: 6px;
+	border: 1dp #7a3b3b;
+	padding: 1dp 4dp;
+	margin-right: 6dp;
 }
 
 .rec-btn:hover {
@@ -210,21 +210,21 @@ button.primary:hover {
 .rec-btn.active {
 	color: #ffffff;
 	background: #c0392b;
-	border: 1px #e74c3c;
+	border: 1dp #e74c3c;
 }
 
 .clip.recording {
 	background: #7a2a2a;
-	border: 1px #e74c3c;
+	border: 1dp #e74c3c;
 	color: #ffdddd;
 }
 
 .slot-open {
 	float: right;
-	font-size: 9px;
+	font-size: 9dp;
 	color: #8ab4ff;
-	padding: 0 3px;
-	border: 1px #3a5bd0;
+	padding: 0 3dp;
+	border: 1dp #3a5bd0;
 }
 
 .slot-open:hover {
@@ -234,7 +234,7 @@ button.primary:hover {
 
 .add-plugin-row {
 	color: #9aa0b5;
-	border: 1px #454b63;
+	border: 1dp #454b63;
 }
 
 .add-plugin-row:hover {
@@ -246,28 +246,28 @@ button.primary:hover {
 	display: flex;
 	justify-content: space-between;
 	align-items: center;
-	padding: 8px 10px 6px 10px;
+	padding: 8dp 10dp 6dp 10dp;
 }
 
 .track-name {
-	font-size: 13px;
+	font-size: 13dp;
 	color: #cdd2e6;
 }
 
 .vol-value {
-	font-size: 11px;
+	font-size: 11dp;
 	color: #8b90a6;
 }
 
 .fader {
-	width: 150px;
-	height: 14px;
-	margin-left: 10px;
+	width: 150dp;
+	height: 14dp;
+	margin-left: 10dp;
 	background: #2a2d3a;
 }
 
 .fader-fill {
-	height: 14px;
+	height: 14dp;
 	width: 50%;
 	background: #4a68c8;
 }
@@ -279,9 +279,9 @@ button.primary:hover {
 .lane {
 	position: relative;
 	flex: 1;
-	height: 64px;
+	height: 64dp;
 	background: #161821;
-	border-bottom: 1px #23262f;
+	border-bottom: 1dp #23262f;
 }
 
 .lane.drop {
@@ -289,15 +289,15 @@ button.primary:hover {
 }
 
 #track-rows.new-track {
-	border-bottom: 2px #3a5bd0;
+	border-bottom: 2dp #3a5bd0;
 }
 
 .add-track-row {
-	padding: 6px 10px;
-	font-size: 12px;
+	padding: 6dp 10dp;
+	font-size: 12dp;
 	color: #9aa0b5;
 	background: #171923;
-	border-bottom: 1px #23262f;
+	border-bottom: 1dp #23262f;
 }
 
 .add-track-row:hover {
@@ -307,15 +307,15 @@ button.primary:hover {
 
 .clip {
 	position: absolute;
-	top: 8px;
-	height: 48px;
+	top: 8dp;
+	height: 48dp;
 	box-sizing: border-box;
 	background: #334a9e;
-	border: 1px #4a68c8;
+	border: 1dp #4a68c8;
 	color: #f2f4ff;
-	font-size: 13px;
-	padding-left: 8px;
-	padding-top: 6px;
+	font-size: 13dp;
+	padding-left: 8dp;
+	padding-top: 6dp;
 }
 
 .clip-label {
@@ -325,7 +325,7 @@ button.primary:hover {
 
 .clip-note {
 	position: absolute;
-	height: 2px;
+	height: 2dp;
 	background: #dffff0;
 	opacity: 0.9;
 	z-index: 0;
@@ -344,12 +344,12 @@ button.primary:hover {
 
 .clip.selected {
 	background: #4a68c8;
-	border: 2px #ffd166;
+	border: 2dp #ffd166;
 }
 
 .clip.midi {
 	background: #2f7a5e;
-	border: 1px #46b184;
+	border: 1dp #46b184;
 }
 
 .clip.midi:hover {
@@ -358,14 +358,14 @@ button.primary:hover {
 
 .clip.midi.selected {
 	background: #46b184;
-	border: 2px #ffd166;
+	border: 2dp #ffd166;
 }
 
 #playhead {
 	position: absolute;
 	top: 0;
 	height: 100%;
-	width: 2px;
+	width: 2dp;
 	background: #ff5c5c;
 }
 
@@ -375,16 +375,16 @@ button.primary:hover {
 
 #context-menu {
 	position: absolute;
-	min-width: 130px;
+	min-width: 130dp;
 	background: #23262f;
-	border: 1px #454b63;
-	padding: 4px 0;
+	border: 1dp #454b63;
+	padding: 4dp 0;
 	z-index: 30;
 }
 
 .ctx-item {
-	padding: 5px 12px;
-	font-size: 12px;
+	padding: 5dp 12dp;
+	font-size: 12dp;
 	color: #dfe3f0;
 }
 
@@ -396,29 +396,29 @@ button.primary:hover {
 #piano-roll {
 	position: absolute;
 	left: 50%;
-	top: 90px;
-	margin-left: -290px;
-	width: 580px;
+	top: 90dp;
+	margin-left: -290dp;
+	width: 580dp;
 	background: #1b1d27;
-	border: 1px #454b63;
-	padding: 10px;
+	border: 1dp #454b63;
+	padding: 10dp;
 	z-index: 10;
 }
 
 #keyboard {
 	position: absolute;
 	left: 50%;
-	bottom: 14px;
-	margin-left: -220px;
+	bottom: 14dp;
+	margin-left: -220dp;
 	background: #1b1d27;
-	border: 1px #454b63;
-	padding: 8px;
+	border: 1dp #454b63;
+	padding: 8dp;
 	z-index: 14;
 }
 
 #keyboard-keys {
 	position: relative;
-	height: 130px;
+	height: 130dp;
 }
 
 .key {
@@ -427,9 +427,9 @@ button.primary:hover {
 }
 
 .key.white {
-	height: 130px;
+	height: 130dp;
 	background: #e9ecf5;
-	border: 1px #7a8098;
+	border: 1dp #7a8098;
 }
 
 .key.white.pressed {
@@ -437,9 +437,9 @@ button.primary:hover {
 }
 
 .key.black {
-	height: 80px;
+	height: 80dp;
 	background: #14161e;
-	border: 1px #000000;
+	border: 1dp #000000;
 	z-index: 2;
 }
 
@@ -456,12 +456,12 @@ scrollbarcorner {
 #slot-window {
 	position: absolute;
 	left: 50%;
-	top: 80px;
-	margin-left: -300px;
-	width: 600px;
+	top: 80dp;
+	margin-left: -300dp;
+	width: 600dp;
 	background: #1b1d27;
-	border: 1px #454b63;
-	padding: 10px;
+	border: 1dp #454b63;
+	padding: 10dp;
 	z-index: 12;
 }
 
@@ -469,11 +469,11 @@ scrollbarcorner {
 	display: flex;
 	justify-content: space-between;
 	align-items: center;
-	margin-bottom: 8px;
+	margin-bottom: 8dp;
 }
 
 #sw-title {
-	font-size: 14px;
+	font-size: 14dp;
 	color: #e8e8ee;
 }
 
@@ -482,8 +482,8 @@ scrollbarcorner {
 }
 
 #sw-chain-col {
-	width: 300px;
-	margin-right: 10px;
+	width: 300dp;
+	margin-right: 10dp;
 }
 
 #sw-browser-col {
@@ -491,25 +491,25 @@ scrollbarcorner {
 }
 
 .sw-col-label {
-	font-size: 11px;
+	font-size: 11dp;
 	color: #9aa0b5;
-	margin-bottom: 4px;
+	margin-bottom: 4dp;
 }
 
 #sw-chain {
-	border: 1px #2a2d3a;
+	border: 1dp #2a2d3a;
 	background: #161821;
-	height: 340px;
+	height: 340dp;
 	overflow: auto;
 }
 
 .chain-item {
 	display: flex;
 	align-items: center;
-	padding: 4px 6px;
-	border-bottom: 1px #23262f;
+	padding: 4dp 6dp;
+	border-bottom: 1dp #23262f;
 	color: #dfe3f0;
-	font-size: 12px;
+	font-size: 12dp;
 }
 
 .chain-item.active {
@@ -521,9 +521,9 @@ scrollbarcorner {
 }
 
 .chain-item button {
-	padding: 1px 6px;
-	margin-left: 3px;
-	font-size: 11px;
+	padding: 1dp 6dp;
+	margin-left: 3dp;
+	font-size: 11dp;
 }
 
 .chain-item button.disabled {
@@ -532,29 +532,29 @@ scrollbarcorner {
 }
 
 .sw-empty {
-	padding: 6px;
+	padding: 6dp;
 	color: #9aa0b5;
-	font-size: 12px;
+	font-size: 12dp;
 }
 
 .sw-search {
 	width: 100%;
-	margin-bottom: 4px;
+	margin-bottom: 4dp;
 }
 
 #sw-list {
-	border: 1px #2a2d3a;
+	border: 1dp #2a2d3a;
 	background: #161821;
-	height: 310px;
+	height: 310dp;
 	overflow: auto;
 }
 
 .browser-item {
-	padding: 6px 8px;
+	padding: 6dp 8dp;
 	background: #22252f;
-	border-bottom: 1px #2a2d3a;
+	border-bottom: 1dp #2a2d3a;
 	color: #dfe3f0;
-	font-size: 13px;
+	font-size: 13dp;
 }
 
 .browser-item:hover {
@@ -573,17 +573,17 @@ scrollbarcorner {
 	display: flex;
 	justify-content: space-between;
 	align-items: center;
-	margin-bottom: 8px;
+	margin-bottom: 8dp;
 }
 
 #pr-title {
-	font-size: 14px;
+	font-size: 14dp;
 	color: #e8e8ee;
 }
 
 .pr-grid-select {
-	width: 72px;
-	font-size: 12px;
+	width: 72dp;
+	font-size: 12dp;
 }
 
 #pr-body {
@@ -591,18 +591,18 @@ scrollbarcorner {
 }
 
 #pr-keys {
-	width: 58px;
+	width: 58dp;
 	background: #10121a;
 }
 
 .pr-key {
-	height: 15px;
+	height: 15dp;
 	box-sizing: border-box;
 	background: #d8dae4;
-	border-bottom: 1px #aaadba;
+	border-bottom: 1dp #aaadba;
 	color: #333;
-	font-size: 9px;
-	padding-left: 3px;
+	font-size: 9dp;
+	padding-left: 3dp;
 }
 
 .pr-key.black {
@@ -617,24 +617,24 @@ scrollbarcorner {
 
 #pr-ruler {
 	position: relative;
-	height: 18px;
+	height: 18dp;
 	box-sizing: border-box;
 	background: #191b24;
-	border-bottom: 1px #2a2d3a;
+	border-bottom: 1dp #2a2d3a;
 }
 
 .pr-bar-label {
 	position: absolute;
-	top: 2px;
-	font-size: 9px;
+	top: 2dp;
+	font-size: 9dp;
 	color: #8b90a6;
 }
 
 .pr-key-spacer {
-	height: 18px;
+	height: 18dp;
 	box-sizing: border-box;
 	background: #10121a;
-	border-bottom: 1px #2a2d3a;
+	border-bottom: 1dp #2a2d3a;
 }
 
 #pr-grid {
@@ -645,7 +645,7 @@ scrollbarcorner {
 .pr-vline {
 	position: absolute;
 	top: 0;
-	width: 1px;
+	width: 1dp;
 	height: 100%;
 	background: #22252f;
 }
@@ -657,7 +657,7 @@ scrollbarcorner {
 .pr-hline {
 	position: absolute;
 	left: 0;
-	height: 1px;
+	height: 1dp;
 	width: 100%;
 	background: #22252f;
 }
@@ -666,7 +666,7 @@ scrollbarcorner {
 	position: absolute;
 	cursor: move;
 	background: #4a68c8;
-	border: 1px #7d95e0;
+	border: 1dp #7d95e0;
 }
 
 .pr-note:hover {
@@ -675,14 +675,14 @@ scrollbarcorner {
 
 .pr-note.selected {
 	background: #ffd166;
-	border: 1px #fff3c4;
+	border: 1dp #fff3c4;
 }
 
 .note-handle {
 	position: absolute;
 	top: 0;
 	height: 100%;
-	width: 6px;
+	width: 6dp;
 	cursor: resize;
 	z-index: 2;
 }
@@ -698,6 +698,6 @@ scrollbarcorner {
 .note-select-box {
 	position: absolute;
 	background-color: rgba(74, 104, 200, 0.2);
-	border: 1px #ffd166;
+	border: 1dp #ffd166;
 	z-index: 5;
 }

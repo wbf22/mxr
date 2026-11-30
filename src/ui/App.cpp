@@ -52,8 +52,6 @@ constexpr double kSnapBeats = 0.25;
 constexpr int kPrLowNote = 48;   // C3
 constexpr int kPrHighNote = 72;  // C5
 constexpr int kPrRows = kPrHighNote - kPrLowNote + 1;
-constexpr double kPrRowHeight = 15.0;
-constexpr double kPrPixelsPerBeat = 120.0;
 
 bool isBlackKey(int pitch) {
     switch (((pitch % 12) + 12) % 12) {
@@ -160,6 +158,18 @@ App::~App() { shutdown(); }
 bool App::init() {
     if (!Backend::Initialize("mxr", 1280, 720, true)) return false;
     backendReady_ = true;
+
+    // The backend renders at the framebuffer resolution and scales density
+    // independent (`dp`) lengths by this ratio, so scale our own pixel-space
+    // layout constants to match on high-DPI displays.
+    if (GLFWwindow* window = glfwGetCurrentContext()) {
+        float contentScale = 1.0f;
+        glfwGetWindowContentScale(window, &contentScale, nullptr);
+        if (contentScale > 0.0f) uiScale_ = contentScale;
+    }
+    pixelsPerSecond_ = 80.0 * uiScale_;
+    prRowHeight_ = 15.0 * uiScale_;
+    prPixelsPerBeat_ = 120.0 * uiScale_;
 
     Rml::SetSystemInterface(Backend::GetSystemInterface());
     Rml::SetRenderInterface(Backend::GetRenderInterface());
@@ -1038,8 +1048,8 @@ void App::buildPianoRoll() {
 
     prKeys_->SetInnerRML("");
     prGrid_->SetInnerRML("");
-    prGrid_->SetProperty("width", px(prTotalBeats_ * kPrPixelsPerBeat));
-    prGrid_->SetProperty("height", px(kPrRows * kPrRowHeight));
+    prGrid_->SetProperty("width", px(prTotalBeats_ * prPixelsPerBeat_));
+    prGrid_->SetProperty("height", px(kPrRows * prRowHeight_));
 
     Rml::ElementPtr spacer = document_->CreateElement("div");
     spacer->SetClass("pr-key-spacer", true);
@@ -1047,11 +1057,11 @@ void App::buildPianoRoll() {
 
     if (prRuler_) {
         prRuler_->SetInnerRML("");
-        prRuler_->SetProperty("width", px(prTotalBeats_ * kPrPixelsPerBeat));
+        prRuler_->SetProperty("width", px(prTotalBeats_ * prPixelsPerBeat_));
         for (double beat = 0.0; beat <= prTotalBeats_ + 1e-6; beat += 4.0) {
             Rml::ElementPtr label = document_->CreateElement("div");
             label->SetClass("pr-bar-label", true);
-            label->SetProperty("left", px(beat * kPrPixelsPerBeat + 3));
+            label->SetProperty("left", px(beat * prPixelsPerBeat_ + 3));
             label->SetInnerRML(std::to_string(static_cast<int>(beat / 4.0) + 1));
             prRuler_->AppendChild(std::move(label));
         }
@@ -1071,21 +1081,21 @@ void App::buildPianoRoll() {
     for (double beat = 0.0; beat <= prTotalBeats_ + 1e-6; beat += prGridBeats_) {
         Rml::ElementPtr line = document_->CreateElement("div");
         line->SetClass("pr-vline", true);
-        line->SetProperty("left", px(beat * kPrPixelsPerBeat));
+        line->SetProperty("left", px(beat * prPixelsPerBeat_));
         prGrid_->AppendChild(std::move(line));
     }
     for (double beat = 0.0; beat <= prTotalBeats_ + 1e-6; beat += 4.0) {
         Rml::ElementPtr line = document_->CreateElement("div");
         line->SetClass("pr-vline", true);
         line->SetClass("bar", true);
-        line->SetProperty("left", px(beat * kPrPixelsPerBeat));
+        line->SetProperty("left", px(beat * prPixelsPerBeat_));
         prGrid_->AppendChild(std::move(line));
     }
 
     for (int row = 0; row <= kPrRows; ++row) {
         Rml::ElementPtr line = document_->CreateElement("div");
         line->SetClass("pr-hline", true);
-        line->SetProperty("top", px(row * kPrRowHeight));
+        line->SetProperty("top", px(row * prRowHeight_));
         prGrid_->AppendChild(std::move(line));
     }
 
@@ -1094,10 +1104,10 @@ void App::buildPianoRoll() {
         element->SetClass("pr-note", true);
         if (selectedNotes_.count(note.id)) element->SetClass("selected", true);
         element->SetId("note:" + std::to_string(note.id));
-        element->SetProperty("left", px(note.startBeats * kPrPixelsPerBeat));
-        element->SetProperty("top", px((kPrHighNote - note.pitch) * kPrRowHeight));
-        element->SetProperty("width", px(note.lengthBeats * kPrPixelsPerBeat));
-        element->SetProperty("height", px(kPrRowHeight - 1.0));
+        element->SetProperty("left", px(note.startBeats * prPixelsPerBeat_));
+        element->SetProperty("top", px((kPrHighNote - note.pitch) * prRowHeight_));
+        element->SetProperty("width", px(note.lengthBeats * prPixelsPerBeat_));
+        element->SetProperty("height", px(prRowHeight_ - 1.0));
         element->AddEventListener("mousedown", this);
 
         Rml::ElementPtr left = document_->CreateElement("div");
@@ -1133,9 +1143,9 @@ void App::refreshNoteSelection() {
 void App::updateNoteElement(std::uint64_t note_id, const MidiNote& note) {
     Rml::Element* element = document_->GetElementById("note:" + std::to_string(note_id));
     if (!element) return;
-    element->SetProperty("left", px(note.startBeats * kPrPixelsPerBeat));
-    element->SetProperty("top", px((kPrHighNote - note.pitch) * kPrRowHeight));
-    element->SetProperty("width", px(std::max(2.0, note.lengthBeats * kPrPixelsPerBeat)));
+    element->SetProperty("left", px(note.startBeats * prPixelsPerBeat_));
+    element->SetProperty("top", px((kPrHighNote - note.pitch) * prRowHeight_));
+    element->SetProperty("width", px(std::max(2.0, note.lengthBeats * prPixelsPerBeat_)));
 }
 
 void App::deleteSelectedNotes() {
@@ -1228,7 +1238,7 @@ void App::beginNoteDrag(const Rml::String& element_id, float mouse_x, float mous
         }
         dragGrabNoteId_ = noteId;
         dragNoteGrabBeats_ =
-            (mouse_x - prGrid_->GetAbsoluteLeft()) / kPrPixelsPerBeat - note->startBeats;
+            (mouse_x - prGrid_->GetAbsoluteLeft()) / prPixelsPerBeat_ - note->startBeats;
         dragMode_ = DragMode::MidiMove;
     } else {
         selectedNotes_.clear();
@@ -1248,12 +1258,12 @@ void App::updateNoteDrag(float mouse_x, float mouse_y) {
         const auto grab = dragNotesOriginal_.find(dragGrabNoteId_);
         if (grab == dragNotesOriginal_.end()) return;
 
-        const double mouseBeat = (mouse_x - prGrid_->GetAbsoluteLeft()) / kPrPixelsPerBeat;
+        const double mouseBeat = (mouse_x - prGrid_->GetAbsoluteLeft()) / prPixelsPerBeat_;
         const double newStart = std::max(
             0.0, std::round((mouseBeat - dragNoteGrabBeats_) / prGridBeats_) * prGridBeats_);
         const double deltaBeats = newStart - grab->second.startBeats;
         const int row = static_cast<int>(
-            std::floor((mouse_y - prGrid_->GetAbsoluteTop()) / kPrRowHeight));
+            std::floor((mouse_y - prGrid_->GetAbsoluteTop()) / prRowHeight_));
         const int deltaPitch =
             std::clamp(kPrHighNote - row, kPrLowNote, kPrHighNote) - grab->second.pitch;
 
@@ -1269,7 +1279,7 @@ void App::updateNoteDrag(float mouse_x, float mouse_y) {
 
     if (dragMode_ != DragMode::MidiResizeLeft && dragMode_ != DragMode::MidiResizeRight) return;
 
-    const double mouseBeat = (mouse_x - prGrid_->GetAbsoluteLeft()) / kPrPixelsPerBeat;
+    const double mouseBeat = (mouse_x - prGrid_->GetAbsoluteLeft()) / prPixelsPerBeat_;
     const double originalEnd = dragResizeOriginal_.startBeats + dragResizeOriginal_.lengthBeats;
 
     MidiNote updated = dragResizeOriginal_;
@@ -1363,11 +1373,11 @@ void App::updateBoxSelect(float mouse_x, float mouse_y) {
     const Clip* clip = project_.findClip(pianoTrack_, pianoClip_);
     if (clip) {
         for (const MidiNote& note : clip->notes) {
-            const double nx = note.startBeats * kPrPixelsPerBeat;
-            const double ny = (kPrHighNote - note.pitch) * kPrRowHeight;
-            const double nw = note.lengthBeats * kPrPixelsPerBeat;
+            const double nx = note.startBeats * prPixelsPerBeat_;
+            const double ny = (kPrHighNote - note.pitch) * prRowHeight_;
+            const double nw = note.lengthBeats * prPixelsPerBeat_;
             if (nx < left + width && nx + nw > left && ny < top + height &&
-                ny + kPrRowHeight > top) {
+                ny + prRowHeight_ > top) {
                 selection.insert(note.id);
             }
         }
@@ -1424,9 +1434,9 @@ void App::handleGridDoubleClick(Rml::Element* target, float mouse_x, float mouse
 
     const double x = static_cast<double>(mouse_x) - prGrid_->GetAbsoluteLeft();
     const double y = static_cast<double>(mouse_y) - prGrid_->GetAbsoluteTop();
-    const double columnWidth = prGridBeats_ * kPrPixelsPerBeat;
+    const double columnWidth = prGridBeats_ * prPixelsPerBeat_;
     int step = static_cast<int>(std::floor(x / columnWidth));
-    int row = static_cast<int>(std::floor(y / kPrRowHeight));
+    int row = static_cast<int>(std::floor(y / prRowHeight_));
     const int maxStep = std::max(0, static_cast<int>(std::floor(prTotalBeats_ / prGridBeats_)) - 1);
     step = std::clamp(step, 0, maxStep);
     row = std::clamp(row, 0, kPrRows - 1);
@@ -1917,7 +1927,7 @@ void App::buildKeyboard() {
 
     constexpr int lowNote = 48;  // C3
     constexpr int highNote = 72; // C5
-    constexpr double keyWidth = 28.0;
+    const double keyWidth = 28.0 * uiScale_;
 
     int whiteIndex = 0;
     for (int pitch = lowNote; pitch <= highNote; ++pitch) {
