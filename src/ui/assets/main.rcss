@@ -53,39 +53,8 @@ input.path {
 	width: 240dp;
 }
 
-input.range {
-	width: 160dp;
-	height: 16dp;
-}
-
-input.range slidertrack {
-	height: 6dp;
-	margin-top: 5dp;
-	background-color: #2b2f3d;
-	border: 1dp #454b63;
-	border-radius: 3dp;
-}
-
-input.range sliderbar {
-	width: 12dp;
-	height: 12dp;
-	margin-top: 2dp;
-	background-color: #5773e0;
-	border-radius: 6dp;
-}
-
-input.range sliderbar:hover {
-	background-color: #6a83ea;
-}
-
-input.range sliderbar:active {
-	background-color: #3a5bd0;
-}
-
-input.range sliderarrowdec,
-input.range sliderarrowinc {
-	width: 0dp;
-	height: 0dp;
+input.tempo-input {
+	width: 56dp;
 }
 
 button {

@@ -25,7 +25,6 @@ struct UiModel {
     Rml::String position_text = "0.00";
     Rml::String file_path;
     int sample_rate = 48000;
-    float tempo = 120.0f;
     int undo_depth = 0;
     int redo_depth = 0;
     Rml::String plugin_status = "Plugins: -";
@@ -81,7 +80,8 @@ private:
 
     double beatToX(double beats) const;
     double xToBeat(double x) const;
-    void commitPendingTempo();
+    void applyTempoFromUi();
+    void syncTempoControl();
 
     void beginSeek(float mouse_x, bool snap);
     void beginClipDrag(Rml::Element* element, float mouse_x);
@@ -213,9 +213,6 @@ private:
     double prPixelsPerBeat_ = 120.0;
     double timelineBeats_ = 32.0;
 
-    bool tempoPending_ = false;
-    double pendingTempo_ = 120.0;
-
     std::uint64_t lastRevision_ = 0;
     TrackId selectedTrack_ = 0;
     ClipId selectedClip_ = 0;
@@ -239,6 +236,7 @@ private:
 
     Rml::ElementFormControlSelect* tsNumSelect_ = nullptr;
     Rml::ElementFormControlSelect* tsDenSelect_ = nullptr;
+    Rml::ElementFormControl* tempoInput_ = nullptr;
 
     Rml::Element* contextMenu_ = nullptr;
     Rml::Element* keyboardWindow_ = nullptr;

@@ -183,8 +183,6 @@ bool App::init() {
     if (!context_) return false;
 
     model_.sample_rate = static_cast<int>(engine_.sampleRate());
-    model_.tempo =
-        static_cast<float>(project_.tempoAt(project_.transport().positionBeats.load()));
     model_.position_text = formatBeats(project_.transport().positionBeats.load());
 
     Rml::DataModelConstructor constructor = context_->CreateDataModel("ui");
@@ -194,7 +192,6 @@ bool App::init() {
     constructor.Bind("position_text", &model_.position_text);
     constructor.Bind("file_path", &model_.file_path);
     constructor.Bind("sample_rate", &model_.sample_rate);
-    constructor.Bind("tempo", &model_.tempo);
     constructor.Bind("undo_depth", &model_.undo_depth);
     constructor.Bind("redo_depth", &model_.redo_depth);
     constructor.Bind("plugin_status", &model_.plugin_status);
@@ -247,10 +244,8 @@ bool App::init() {
             applyTimeSignatureFromUi();
         });
     constructor.BindEventCallback(
-        "tempo_changed",
-        [this](Rml::DataModelHandle, Rml::Event& event, const Rml::VariantList&) {
-            pendingTempo_ = static_cast<double>(event.GetParameter<float>("value", model_.tempo));
-            tempoPending_ = true;
+        "tempo_changed", [this](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
+            applyTempoFromUi();
         });
     constructor.BindEventCallback(
         "remove_clip", [this](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
@@ -293,9 +288,6 @@ bool App::init() {
             pianoTrack_ = pianoClip_ = 0;
             closePianoRoll();
             closeSlotWindow();
-            model_.tempo =
-                static_cast<float>(project_.tempoAt(project_.transport().positionBeats.load()));
-            model_handle_.DirtyVariable("tempo");
             engine_.rebuildPlan(project_);
             buildRulerTicks();
             rebuildTimeline();
@@ -330,6 +322,8 @@ bool App::init() {
         rmlui_dynamic_cast<Rml::ElementFormControlSelect*>(document_->GetElementById("ts-num"));
     tsDenSelect_ =
         rmlui_dynamic_cast<Rml::ElementFormControlSelect*>(document_->GetElementById("ts-den"));
+    tempoInput_ =
+        rmlui_dynamic_cast<Rml::ElementFormControl*>(document_->GetElementById("tempo-input"));
     slotWindow_ = document_->GetElementById("slot-window");
     swTitle_ = document_->GetElementById("sw-title");
     swChain_ = document_->GetElementById("sw-chain");
@@ -457,17 +451,9 @@ void App::syncModel() {
     model_.position_text = formatBeats(t.positionBeats.load());
     model_handle_.DirtyVariable("position_text");
 
-    // The tempo slider edits the tempo in effect at the playhead. Unless the
-    // user is mid-drag, mirror that value into the model and transport.
-    if (!tempoPending_) {
-        const float tempoAtPlayhead =
-            static_cast<float>(project_.tempoAt(t.positionBeats.load()));
-        if (model_.tempo != tempoAtPlayhead) {
-            model_.tempo = tempoAtPlayhead;
-            model_handle_.DirtyVariable("tempo");
-        }
-        t.tempo.store(static_cast<double>(tempoAtPlayhead));
-    }
+    // The tempo field edits the tempo in effect at the playhead; mirror it here
+    // and keep the transport's tempo updated for anything that still reads it.
+    t.tempo.store(project_.tempoAt(t.positionBeats.load()));
 
     const int undoDepth = static_cast<int>(undo_.undoDepth());
     if (undoDepth != model_.undo_depth) {
@@ -482,6 +468,7 @@ void App::syncModel() {
     }
 
     syncTimeSignatureControls();
+    syncTempoControl();
 }
 
 void App::syncTimeSignatureControls() {
@@ -521,13 +508,34 @@ double App::xToBeat(double x) const {
     return beatsAtTime(project_.tempoChanges(), x / pixelsPerSecond_);
 }
 
-void App::commitPendingTempo() {
-    if (!tempoPending_) return;
-    tempoPending_ = false;
+void App::applyTempoFromUi() {
+    if (!tempoInput_) return;
+
+    double bpm = 0.0;
+    try {
+        bpm = std::stod(tempoInput_->GetValue());
+    } catch (...) {
+        syncTempoControl();
+        return;
+    }
+    bpm = std::clamp(bpm, 1.0, 999.0);
 
     const double position = std::max(0.0, project_.transport().positionBeats.load());
-    if (std::fabs(project_.tempoAt(position) - pendingTempo_) < 1e-6) return;
-    undo_.perform(std::make_unique<SetTempoCommand>(position, pendingTempo_));
+    if (std::fabs(project_.tempoAt(position) - bpm) > 1e-6) {
+        undo_.perform(std::make_unique<SetTempoCommand>(position, bpm));
+    }
+    syncTempoControl();
+}
+
+void App::syncTempoControl() {
+    if (!tempoInput_) return;
+    // Don't clobber the field while the user is typing in it.
+    if (context_ && context_->GetFocusElement() == static_cast<Rml::Element*>(tempoInput_)) return;
+
+    char buffer[32];
+    std::snprintf(buffer, sizeof(buffer), "%g",
+                  project_.tempoAt(project_.transport().positionBeats.load()));
+    if (tempoInput_->GetValue() != buffer) tempoInput_->SetValue(buffer);
 }
 
 void App::syncTrackHeaders() {
@@ -2282,7 +2290,6 @@ void App::ProcessEvent(Rml::Event& event) {
             updateDrag(move_x, move_y, !alt);
         }
     } else if (type == "mouseup") {
-        commitPendingTempo();
         releaseKeyboardNotes();
         if (dragMode_ == DragMode::MidiMove || dragMode_ == DragMode::MidiResizeLeft ||
             dragMode_ == DragMode::MidiResizeRight) {
