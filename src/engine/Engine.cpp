@@ -59,14 +59,25 @@ bool Engine::start() {
     if (!device_) return false;
     if (ma_device_start(device_) != MA_SUCCESS) return false;
     running_ = true;
+    midiInput_.start([this](const MidiEvent& event) { submitMidi(event); });
     return true;
 }
 
 void Engine::stop() {
+    midiInput_.stop();
     if (device_ && running_) {
         ma_device_stop(device_);
         running_ = false;
     }
+}
+
+void Engine::submitMidi(const MidiEvent& event) {
+    recordMidi_.push(event);
+    monitorMidi_.push(event);
+}
+
+int Engine::pollMidi(MidiEvent* out, int max) {
+    return recordMidi_.pop(out, max);
 }
 
 void Engine::dataCallback(ma_device* device, void* output, const void* /*input*/,
@@ -209,6 +220,10 @@ void Engine::renderIdle(float* interleaved, int channels, int frames) {
             ctx.playing = false;
 
             if (track->instrument) {
+                if (base == 0 && liveMidiCount_ > 0 &&
+                    track->id == armedTrack_.load(std::memory_order_acquire)) {
+                    track->instrument->processMidi(ctx, liveMidi_, liveMidiCount_);
+                }
                 track->instrument->process(ctx, scratch, kScratchChannels, count);
             }
             for (AudioNode* insert : track->inserts) {
@@ -260,6 +275,7 @@ void Engine::flushNotesOff(float* interleaved, int channels, int frames) {
 
 void Engine::render(float* interleaved, int channels, int frames) {
     audioBlocks_.fetch_add(1, std::memory_order_release);
+    liveMidiCount_ = monitorMidi_.pop(liveMidi_, 64);
 
     Transport& transport = project_.transport();
     if (!transport.playing.load()) {
@@ -303,6 +319,10 @@ void Engine::render(float* interleaved, int channels, int frames) {
                 ctx.playing = true;
 
                 if (track->instrument) {
+                    if (base == 0 && liveMidiCount_ > 0 &&
+                        track->id == armedTrack_.load(std::memory_order_acquire)) {
+                        track->instrument->processMidi(ctx, liveMidi_, liveMidiCount_);
+                    }
                     renderInstrumentMidi(*track, segmentStartFrame, count, framesPerBeat, ctx);
                     track->instrument->process(ctx, scratch, kScratchChannels, count);
                 }

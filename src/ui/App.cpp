@@ -249,6 +249,7 @@ bool App::init() {
     prGrid_->AddEventListener("dblclick", this);
     document_->AddEventListener("mousemove", this);
     document_->AddEventListener("mouseup", this);
+    document_->AddEventListener("keydown", this);
 
     buildRulerTicks();
     rebuildTimeline();
@@ -302,6 +303,10 @@ void App::frame() {
         lastPluginFilter_ = model_.plugin_filter;
         buildBrowserList();
     }
+    if (recording_ && !project_.transport().playing.load()) stopRecording();
+    pollMidiInput();
+    updateRecordingPreview();
+
     engine_.syncTrackGains(project_);
     syncTrackHeaders();
     updatePlayhead();
@@ -408,6 +413,14 @@ void App::rebuildTimeline() {
 
         Rml::ElementPtr top = document_->CreateElement("div");
         top->SetClass("track-top", true);
+
+        Rml::ElementPtr record = document_->CreateElement("span");
+        record->SetClass("rec-btn", true);
+        record->SetId("record:" + std::to_string(track.id));
+        if (recording_ && recordingTrack_ == track.id) record->SetClass("active", true);
+        record->SetInnerRML("REC");
+        record->AddEventListener("mousedown", this);
+        top->AppendChild(std::move(record));
 
         Rml::ElementPtr name = document_->CreateElement("span");
         name->SetClass("track-name", true);
@@ -1129,6 +1142,138 @@ void App::selectTrack(TrackId track_id) {
     if (selectedHeader_) selectedHeader_->SetClass("selected", true);
 }
 
+void App::toggleRecord(TrackId track_id) {
+    if (recording_ && recordingTrack_ == track_id) {
+        stopRecording();
+        return;
+    }
+    if (recording_) stopRecording();
+    startRecording(track_id);
+}
+
+void App::startRecording(TrackId track_id) {
+    if (!project_.findTrack(track_id)) return;
+
+    recording_ = true;
+    recordingTrack_ = track_id;
+    recordingStartBeat_ =
+        std::clamp(snap(project_.transport().positionBeats.load()), 0.0, kTimelineBeats);
+    recordingNotes_.clear();
+    activeNotes_.clear();
+
+    project_.transport().playing.store(true);
+
+    // Arm the track so the live MIDI we receive is sent to its instrument.
+    if (const Track* track = project_.findTrack(track_id)) {
+        engine_.setArmedTrack(track_id);
+    }
+
+    if (Rml::Element* button = document_->GetElementById("record:" + std::to_string(track_id))) {
+        button->SetClass("active", true);
+    }
+
+    if (Rml::Element* lane = laneForTrack(track_id)) {
+        Rml::ElementPtr preview = document_->CreateElement("div");
+        preview->SetClass("clip", true);
+        preview->SetClass("midi", true);
+        preview->SetClass("recording", true);
+        preview->SetInnerRML("REC");
+        recordingClipElement_ = preview.get();
+        lane->AppendChild(std::move(preview));
+    }
+}
+
+void App::stopRecording() {
+    if (!recording_) return;
+
+    const double beat = project_.transport().positionBeats.load();
+    for (auto& entry : activeNotes_) {
+        MidiNote note;
+        note.id = project_.allocId();
+        note.pitch = entry.first;
+        note.startBeats = entry.second.first;
+        note.lengthBeats = std::max(0.05, beat - entry.second.first);
+        note.velocity = entry.second.second;
+        recordingNotes_.push_back(note);
+    }
+    activeNotes_.clear();
+
+    double end = beat;
+    for (const MidiNote& note : recordingNotes_) {
+        end = std::max(end, note.startBeats + note.lengthBeats);
+    }
+
+    if (end - recordingStartBeat_ >= 0.05) {
+        Clip clip;
+        clip.type = ClipType::Midi;
+        clip.name = "MIDI";
+        clip.startBeats = recordingStartBeat_;
+        clip.lengthBeats = std::max(0.25, end - recordingStartBeat_);
+        clip.notes = recordingNotes_;
+        for (MidiNote& note : clip.notes) note.startBeats -= recordingStartBeat_;
+
+        const TrackId track = recordingTrack_;
+        auto command = std::make_unique<AddClipCommand>(track, clip, "Record MIDI");
+        AddClipCommand* raw = command.get();
+        undo_.perform(std::move(command));
+
+        selectTrack(track);
+        selectedClip_ = raw->clipId();
+    }
+
+    if (Rml::Element* button =
+            document_->GetElementById("record:" + std::to_string(recordingTrack_))) {
+        button->SetClass("active", false);
+    }
+
+    recording_ = false;
+    recordingTrack_ = 0;
+    recordingNotes_.clear();
+    recordingClipElement_ = nullptr;
+}
+
+void App::pollMidiInput() {
+    MidiEvent buffer[64];
+    const int count = engine_.pollMidi(buffer, 64);
+    if (!recording_ || recordingTrack_ == 0) return;
+
+    const double beat = project_.transport().positionBeats.load();
+    for (int i = 0; i < count; ++i) {
+        const MidiEvent& event = buffer[i];
+        if (event.type == MidiEvent::Type::NoteOn && event.velocity > 0.0f) {
+            activeNotes_[event.pitch] = {beat, event.velocity};
+        } else {
+            const auto it = activeNotes_.find(event.pitch);
+            if (it == activeNotes_.end()) continue;
+            MidiNote note;
+            note.id = project_.allocId();
+            note.pitch = event.pitch;
+            note.startBeats = it->second.first;
+            note.lengthBeats = std::max(0.05, beat - it->second.first);
+            note.velocity = it->second.second;
+            recordingNotes_.push_back(note);
+            activeNotes_.erase(it);
+        }
+    }
+}
+
+void App::updateRecordingPreview() {
+    if (!recording_ || !recordingClipElement_) return;
+    const double position =
+        std::clamp(project_.transport().positionBeats.load(), 0.0, kTimelineBeats);
+    const double length = std::max(0.1, position - recordingStartBeat_);
+    recordingClipElement_->SetProperty("left", px(recordingStartBeat_ * kPixelsPerBeat));
+    recordingClipElement_->SetProperty("width", px(length * kPixelsPerBeat));
+}
+
+Rml::Element* App::laneForTrack(TrackId track_id) {
+    const std::vector<Track>& tracks = project_.tracks();
+    for (std::size_t i = 0; i < tracks.size() && i < laneElements_.size(); ++i) {
+        if (tracks[i].id == track_id) return laneElements_[i];
+    }
+    return nullptr;
+}
+
 bool App::parseClipId(const Rml::String& element_id, TrackId& track_id, ClipId& clip_id) {
     if (element_id.rfind("clip:", 0) != 0) return false;
     const size_t separator = element_id.find(':', 5);
@@ -1198,6 +1343,17 @@ Rml::String App::makeInsertId(TrackId track_id, std::uint64_t slot_id) {
 void App::ProcessEvent(Rml::Event& event) {
     const Rml::String& type = event.GetType();
 
+    if (type == "keydown") {
+        Rml::Element* focused = context_ ? context_->GetFocusElement() : nullptr;
+        if (focused && focused->GetTagName() == "input") return;
+        const int key = event.GetParameter<int>("key_identifier", 0);
+        if (key == Rml::Input::KI_R && selectedTrack_ != 0) {
+            toggleRecord(selectedTrack_);
+            event.StopPropagation();
+        }
+        return;
+    }
+
     if (type == "mousedown") {
         Rml::Element* element = event.GetCurrentElement();
         if (!element) return;
@@ -1208,6 +1364,14 @@ void App::ProcessEvent(Rml::Event& event) {
             event.StopPropagation();
         } else if (id == "newtrack") {
             addTrack();
+            event.StopPropagation();
+        } else if (id.rfind("record:", 0) == 0) {
+            try {
+                const TrackId trackId = std::stoull(id.substr(7));
+                selectTrack(trackId);
+                toggleRecord(trackId);
+            } catch (...) {
+            }
             event.StopPropagation();
         } else if (id.rfind("clip:", 0) == 0) {
             beginClipDrag(element, mouse_x);

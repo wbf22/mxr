@@ -1,8 +1,10 @@
 #pragma once
 
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <RmlUi/Core.h>
@@ -83,6 +85,13 @@ private:
     void movePlugin(TrackId track_id, std::uint64_t slot_id, int delta);
     void selectTrack(TrackId track_id);
 
+    void toggleRecord(TrackId track_id);
+    void startRecording(TrackId track_id);
+    void stopRecording();
+    void pollMidiInput();
+    void updateRecordingPreview();
+    Rml::Element* laneForTrack(TrackId track_id);
+
     void openPianoRoll(TrackId track_id, ClipId clip_id);
     void closePianoRoll();
     void buildPianoRoll();
@@ -142,6 +151,13 @@ private:
 
     TrackId pianoTrack_ = 0;
     ClipId pianoClip_ = 0;
+
+    bool recording_ = false;
+    TrackId recordingTrack_ = 0;
+    double recordingStartBeat_ = 0.0;
+    std::vector<MidiNote> recordingNotes_;
+    std::map<int, std::pair<double, float>> activeNotes_;
+    Rml::Element* recordingClipElement_ = nullptr;
 
     std::vector<Rml::Element*> laneElements_;
     std::vector<FaderRef> faderRefs_;

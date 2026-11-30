@@ -42,6 +42,13 @@ if(UNIX)
   target_link_libraries(mxr_core PUBLIC m)
 endif()
 
+if(APPLE)
+  target_sources(mxr_core PRIVATE src/engine/MidiInputMac.cpp)
+  target_link_libraries(mxr_core PUBLIC "-framework CoreMIDI" "-framework CoreFoundation")
+else()
+  target_sources(mxr_core PRIVATE src/engine/MidiInputStub.cpp)
+endif()
+
 if(MXR_BUILD_TESTS)
   enable_testing()
 

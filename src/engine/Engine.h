@@ -10,7 +10,9 @@
 
 #include "engine/AudioAsset.h"
 #include "engine/AudioNode.h"
+#include "engine/MidiInput.h"
 #include "engine/PluginHost.h"
+#include "engine/SpscQueue.h"
 #include "core/Track.h"
 
 struct ma_device;
@@ -72,6 +74,13 @@ public:
     bool openPluginEditor(std::uint64_t slotId);
     void closePluginEditor(std::uint64_t slotId);
 
+    // Live MIDI: `submitMidi` is called from the OS MIDI thread and is safe to
+    // call concurrently. `pollMidi` drains recorded input on the control
+    // thread. The armed track's instrument is monitored on the audio thread.
+    void submitMidi(const MidiEvent& event);
+    int pollMidi(MidiEvent* out, int max);
+    void setArmedTrack(TrackId id) { armedTrack_.store(id, std::memory_order_release); }
+
     void setPluginHost(PluginHost* host) { pluginHost_ = host; }
 
 private:
@@ -103,6 +112,13 @@ private:
 
     PluginHost* pluginHost_ = nullptr;
     std::map<std::uint64_t, std::unique_ptr<AudioNode>> pluginInstances_;
+
+    MidiInput midiInput_;
+    SpscQueue<MidiEvent, 256> recordMidi_;  // MIDI thread -> control thread
+    SpscQueue<MidiEvent, 256> monitorMidi_; // MIDI thread -> audio thread
+    std::atomic<TrackId> armedTrack_{0};
+    MidiEvent liveMidi_[64];
+    int liveMidiCount_ = 0;
 
     std::vector<float> scratch_[kScratchChannels];
 };
