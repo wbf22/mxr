@@ -222,6 +222,10 @@ bool App::init() {
             scanPlugins();
         });
     constructor.BindEventCallback(
+        "toggle_keyboard", [this](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
+            toggleKeyboard();
+        });
+    constructor.BindEventCallback(
         "close_slot_window", [this](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
             closeSlotWindow();
         });
@@ -242,6 +246,8 @@ bool App::init() {
     swTitle_ = document_->GetElementById("sw-title");
     swChain_ = document_->GetElementById("sw-chain");
     swList_ = document_->GetElementById("sw-list");
+    keyboardWindow_ = document_->GetElementById("keyboard");
+    keyboardKeys_ = document_->GetElementById("keyboard-keys");
     if (!ruler_ || !playhead_ || !rows_ || !timeline_ || !pianoRoll_ || !prKeys_ || !prGrid_)
         return false;
 
@@ -253,6 +259,7 @@ bool App::init() {
 
     buildRulerTicks();
     rebuildTimeline();
+    buildKeyboard();
     engine_.rebuildPlan(project_);
 
     document_->Show();
@@ -269,6 +276,7 @@ void App::shutdown() {
     timeline_ = ruler_ = playhead_ = rows_ = nullptr;
     pianoRoll_ = prKeys_ = prGrid_ = nullptr;
     slotWindow_ = swTitle_ = swChain_ = swList_ = nullptr;
+    keyboardWindow_ = keyboardKeys_ = nullptr;
     selectedHeader_ = nullptr;
     dragElement_ = dragLane_ = highlightedLane_ = faderFill_ = nullptr;
     laneElements_.clear();
@@ -307,6 +315,7 @@ void App::frame() {
     pollMidiInput();
     updateRecordingPreview();
 
+    engine_.setArmedTrack(recording_ ? recordingTrack_ : selectedTrack_);
     engine_.syncTrackGains(project_);
     syncTrackHeaders();
     updatePlayhead();
@@ -1235,26 +1244,118 @@ void App::stopRecording() {
 void App::pollMidiInput() {
     MidiEvent buffer[64];
     const int count = engine_.pollMidi(buffer, 64);
+    for (int i = 0; i < count; ++i) {
+        recordMidiEvent(buffer[i]);
+    }
+}
+
+void App::recordMidiEvent(const MidiEvent& event) {
     if (!recording_ || recordingTrack_ == 0) return;
 
     const double beat = project_.transport().positionBeats.load();
-    for (int i = 0; i < count; ++i) {
-        const MidiEvent& event = buffer[i];
-        if (event.type == MidiEvent::Type::NoteOn && event.velocity > 0.0f) {
-            activeNotes_[event.pitch] = {beat, event.velocity};
-        } else {
-            const auto it = activeNotes_.find(event.pitch);
-            if (it == activeNotes_.end()) continue;
-            MidiNote note;
-            note.id = project_.allocId();
-            note.pitch = event.pitch;
-            note.startBeats = it->second.first;
-            note.lengthBeats = std::max(0.05, beat - it->second.first);
-            note.velocity = it->second.second;
-            recordingNotes_.push_back(note);
-            activeNotes_.erase(it);
-        }
+    if (event.type == MidiEvent::Type::NoteOn && event.velocity > 0.0f) {
+        activeNotes_[event.pitch] = {beat, event.velocity};
+        return;
     }
+
+    const auto it = activeNotes_.find(event.pitch);
+    if (it == activeNotes_.end()) return;
+
+    MidiNote note;
+    note.id = project_.allocId();
+    note.pitch = event.pitch;
+    note.startBeats = it->second.first;
+    note.lengthBeats = std::max(0.05, beat - it->second.first);
+    note.velocity = it->second.second;
+    recordingNotes_.push_back(note);
+    activeNotes_.erase(it);
+}
+
+void App::keyboardNoteOn(int pitch) {
+    if (activeKeyboardPitches_.count(pitch)) return;
+    activeKeyboardPitches_.insert(pitch);
+
+    MidiEvent event;
+    event.type = MidiEvent::Type::NoteOn;
+    event.pitch = pitch;
+    event.velocity = 0.8f;
+    engine_.queueLocalMidi(event);
+    recordMidiEvent(event);
+
+    if (Rml::Element* key = document_->GetElementById("key:" + std::to_string(pitch))) {
+        key->SetClass("pressed", true);
+    }
+}
+
+void App::keyboardNoteOff(int pitch) {
+    if (!activeKeyboardPitches_.count(pitch)) return;
+    activeKeyboardPitches_.erase(pitch);
+
+    MidiEvent event;
+    event.type = MidiEvent::Type::NoteOff;
+    event.pitch = pitch;
+    event.velocity = 0.0f;
+    engine_.queueLocalMidi(event);
+    recordMidiEvent(event);
+
+    if (Rml::Element* key = document_->GetElementById("key:" + std::to_string(pitch))) {
+        key->SetClass("pressed", false);
+    }
+}
+
+void App::releaseKeyboardNotes() {
+    std::vector<int> pitches(activeKeyboardPitches_.begin(), activeKeyboardPitches_.end());
+    for (int pitch : pitches) {
+        keyboardNoteOff(pitch);
+    }
+}
+
+void App::toggleKeyboard() {
+    keyboardVisible_ = !keyboardVisible_;
+    if (keyboardWindow_) keyboardWindow_->SetClass("hidden", !keyboardVisible_);
+    if (!keyboardVisible_) releaseKeyboardNotes();
+}
+
+void App::buildKeyboard() {
+    if (!keyboardKeys_) return;
+    keyboardKeys_->SetInnerRML("");
+
+    constexpr int lowNote = 48;  // C3
+    constexpr int highNote = 72; // C5
+    constexpr double keyWidth = 28.0;
+
+    int whiteIndex = 0;
+    for (int pitch = lowNote; pitch <= highNote; ++pitch) {
+        if (isBlackKey(pitch)) continue;
+        Rml::ElementPtr key = document_->CreateElement("div");
+        key->SetClass("key", true);
+        key->SetClass("white", true);
+        key->SetId("key:" + std::to_string(pitch));
+        key->SetProperty("left", px(whiteIndex * keyWidth));
+        key->SetProperty("width", px(keyWidth));
+        key->AddEventListener("mousedown", this);
+        keyboardKeys_->AppendChild(std::move(key));
+        ++whiteIndex;
+    }
+
+    const int whiteCount = whiteIndex;
+    whiteIndex = 0;
+    for (int pitch = lowNote; pitch <= highNote; ++pitch) {
+        if (!isBlackKey(pitch)) {
+            ++whiteIndex;
+            continue;
+        }
+        Rml::ElementPtr key = document_->CreateElement("div");
+        key->SetClass("key", true);
+        key->SetClass("black", true);
+        key->SetId("key:" + std::to_string(pitch));
+        key->SetProperty("left", px(whiteIndex * keyWidth - keyWidth * 0.3));
+        key->SetProperty("width", px(keyWidth * 0.6));
+        key->AddEventListener("mousedown", this);
+        keyboardKeys_->AppendChild(std::move(key));
+    }
+
+    keyboardKeys_->SetProperty("width", px(whiteCount * keyWidth));
 }
 
 void App::updateRecordingPreview() {
@@ -1373,6 +1474,12 @@ void App::ProcessEvent(Rml::Event& event) {
             } catch (...) {
             }
             event.StopPropagation();
+        } else if (id.rfind("key:", 0) == 0) {
+            try {
+                keyboardNoteOn(std::stoi(id.substr(4)));
+            } catch (...) {
+            }
+            event.StopPropagation();
         } else if (id.rfind("clip:", 0) == 0) {
             beginClipDrag(element, mouse_x);
         } else if (id.rfind("fader:", 0) == 0) {
@@ -1425,6 +1532,7 @@ void App::ProcessEvent(Rml::Event& event) {
                        event.GetParameter<float>("mouse_y", 0.0f));
         }
     } else if (type == "mouseup") {
+        releaseKeyboardNotes();
         Rml::Element* element = event.GetCurrentElement();
         const Rml::String id = element ? element->GetId() : Rml::String();
 

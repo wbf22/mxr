@@ -20,6 +20,7 @@
 		<button data-event-click="redo">Redo</button>
 		<span class="muted">undo {{undo_depth}} / redo {{redo_depth}}</span>
 		<button data-event-click="scan_plugins">Scan Plugins</button>
+		<button data-event-click="toggle_keyboard">Keys</button>
 		<span class="muted">{{plugin_status}}</span>
 	</div>
 	<div id="timeline">
@@ -46,6 +47,9 @@
 				<div id="sw-list"></div>
 			</div>
 		</div>
+	</div>
+	<div id="keyboard" class="hidden">
+		<div id="keyboard-keys"></div>
 	</div>
 	<div id="piano-roll" class="hidden">
 		<div id="pr-header">

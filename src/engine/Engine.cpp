@@ -276,6 +276,7 @@ void Engine::flushNotesOff(float* interleaved, int channels, int frames) {
 void Engine::render(float* interleaved, int channels, int frames) {
     audioBlocks_.fetch_add(1, std::memory_order_release);
     liveMidiCount_ = monitorMidi_.pop(liveMidi_, 64);
+    liveMidiCount_ += localMidi_.pop(liveMidi_ + liveMidiCount_, 64 - liveMidiCount_);
 
     Transport& transport = project_.transport();
     if (!transport.playing.load()) {

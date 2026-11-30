@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -89,8 +90,15 @@ private:
     void startRecording(TrackId track_id);
     void stopRecording();
     void pollMidiInput();
+    void recordMidiEvent(const MidiEvent& event);
     void updateRecordingPreview();
     Rml::Element* laneForTrack(TrackId track_id);
+
+    void buildKeyboard();
+    void keyboardNoteOn(int pitch);
+    void keyboardNoteOff(int pitch);
+    void releaseKeyboardNotes();
+    void toggleKeyboard();
 
     void openPianoRoll(TrackId track_id, ClipId clip_id);
     void closePianoRoll();
@@ -158,6 +166,11 @@ private:
     std::vector<MidiNote> recordingNotes_;
     std::map<int, std::pair<double, float>> activeNotes_;
     Rml::Element* recordingClipElement_ = nullptr;
+
+    Rml::Element* keyboardWindow_ = nullptr;
+    Rml::Element* keyboardKeys_ = nullptr;
+    bool keyboardVisible_ = false;
+    std::set<int> activeKeyboardPitches_;
 
     std::vector<Rml::Element*> laneElements_;
     std::vector<FaderRef> faderRefs_;

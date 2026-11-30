@@ -324,6 +324,48 @@ button.primary:hover {
 	z-index: 10;
 }
 
+#keyboard {
+	position: absolute;
+	left: 50%;
+	bottom: 14px;
+	margin-left: -220px;
+	background: #1b1d27;
+	border: 1px #454b63;
+	padding: 8px;
+	z-index: 14;
+}
+
+#keyboard-keys {
+	position: relative;
+	height: 130px;
+}
+
+.key {
+	position: absolute;
+	top: 0;
+}
+
+.key.white {
+	height: 130px;
+	background: #e9ecf5;
+	border: 1px #7a8098;
+}
+
+.key.white.pressed {
+	background: #8ab4ff;
+}
+
+.key.black {
+	height: 80px;
+	background: #14161e;
+	border: 1px #000000;
+	z-index: 2;
+}
+
+.key.black.pressed {
+	background: #3a5bd0;
+}
+
 scrollbarvertical,
 scrollbarhorizontal,
 scrollbarcorner {

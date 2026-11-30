@@ -81,6 +81,10 @@ public:
     int pollMidi(MidiEvent* out, int max);
     void setArmedTrack(TrackId id) { armedTrack_.store(id, std::memory_order_release); }
 
+    // Live MIDI produced on the control thread (e.g. the on-screen keyboard),
+    // monitored on the audio thread.
+    void queueLocalMidi(const MidiEvent& event) { localMidi_.push(event); }
+
     void setPluginHost(PluginHost* host) { pluginHost_ = host; }
 
 private:
@@ -116,6 +120,7 @@ private:
     MidiInput midiInput_;
     SpscQueue<MidiEvent, 256> recordMidi_;  // MIDI thread -> control thread
     SpscQueue<MidiEvent, 256> monitorMidi_; // MIDI thread -> audio thread
+    SpscQueue<MidiEvent, 256> localMidi_;   // control thread -> audio thread
     std::atomic<TrackId> armedTrack_{0};
     MidiEvent liveMidi_[64];
     int liveMidiCount_ = 0;
