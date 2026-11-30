@@ -334,6 +334,26 @@ button.primary:hover {
 	display: none;
 }
 
+#context-menu {
+	position: absolute;
+	min-width: 130px;
+	background: #23262f;
+	border: 1px #454b63;
+	padding: 4px 0;
+	z-index: 30;
+}
+
+.ctx-item {
+	padding: 5px 12px;
+	font-size: 12px;
+	color: #dfe3f0;
+}
+
+.ctx-item:hover {
+	background: #3a5bd0;
+	color: #ffffff;
+}
+
 #piano-roll {
 	position: absolute;
 	left: 50%;
@@ -520,6 +540,11 @@ scrollbarcorner {
 #pr-title {
 	font-size: 14px;
 	color: #e8e8ee;
+}
+
+.pr-grid-select {
+	width: 72px;
+	font-size: 12px;
 }
 
 #pr-body {

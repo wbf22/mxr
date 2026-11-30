@@ -49,6 +49,9 @@ public:
 
     void ProcessEvent(Rml::Event& event) override;
 
+    static bool keyDownCallback(Rml::Context* context, Rml::Input::KeyIdentifier key,
+                                int key_modifier, float dp_ratio, bool priority);
+
 private:
     enum class DragMode {
         None,
@@ -126,6 +129,11 @@ private:
     void refreshNoteSelection();
     void quantizeNotes();
     void deleteSelectedNotes();
+    void applyGridDivision(const Rml::String& label);
+    static double gridBeatsForLabel(const Rml::String& label);
+    void showContextMenu(float x, float y,
+                         const std::vector<std::pair<Rml::String, Rml::String>>& items);
+    void hideContextMenu();
 
     static bool parseClipId(const Rml::String& element_id, TrackId& track_id, ClipId& clip_id);
     static bool parseFaderId(const Rml::String& element_id, TrackId& track_id);
@@ -137,6 +145,8 @@ private:
     static Rml::String makeFaderId(TrackId track_id);
     static Rml::String makeTrackId(TrackId track_id);
     static Rml::String makeInsertId(TrackId track_id, std::uint64_t slot_id);
+
+    static App* instance_;
 
     Project& project_;
     Engine& engine_;
@@ -156,7 +166,10 @@ private:
     Rml::Element* prGrid_ = nullptr;
     Rml::Element* prScroll_ = nullptr;
     Rml::Element* prRuler_ = nullptr;
-    int prTotalSteps_ = 16;
+    Rml::Element* prGridSelect_ = nullptr;
+    double prTotalBeats_ = 16.0;
+    double prGridBeats_ = 0.25;
+    Rml::String prGridLabel_ = "1/16";
 
     std::set<std::uint64_t> selectedNotes_;
 
@@ -210,6 +223,7 @@ private:
     std::map<int, Rml::Element*> recordingActiveElements_;
     Rml::Element* recordingClipElement_ = nullptr;
 
+    Rml::Element* contextMenu_ = nullptr;
     Rml::Element* keyboardWindow_ = nullptr;
     Rml::Element* keyboardKeys_ = nullptr;
     bool keyboardVisible_ = false;
