@@ -6,6 +6,12 @@ set(CMAKE_POLICY_VERSION_MINIMUM 3.5 CACHE STRING "" FORCE)
 
 project(mxr LANGUAGES C CXX)
 
+# The VST3 hosting shim (module_mac.mm) is Objective-C++; enable the language
+# up front so its compile rules are available when we add that source.
+if(APPLE)
+  enable_language(OBJC OBJCXX)
+endif()
+
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -49,6 +55,20 @@ if(MXR_BUILD_TESTS)
 endif()
 
 if(MXR_BUILD_PLUGINS)
+  # The VST3 SDK refuses to configure without a full Xcode install: it runs
+  # `xcodebuild -version` and aborts if the result is below Xcode 9. A Ninja
+  # build only needs the command-line tools, so when `xcodebuild` is
+  # unavailable we satisfy the check by setting the env var it looks for
+  # (which skips its detection) and the CMake variable it actually reads.
+  if(APPLE)
+    execute_process(COMMAND xcodebuild -version RESULT_VARIABLE _mxr_xcode
+                    OUTPUT_QUIET ERROR_QUIET)
+    if(NOT _mxr_xcode EQUAL 0)
+      set(ENV{XCODE_VERSION} "16.0")
+      set(XCODE_VERSION "16.0")
+    endif()
+  endif()
+
   set(SMTG_ENABLE_VST3_PLUGIN_EXAMPLES OFF CACHE BOOL "" FORCE)
   set(SMTG_ENABLE_VST3_HOSTING_EXAMPLES OFF CACHE BOOL "" FORCE)
   set(SMTG_ENABLE_VSTGUI_SUPPORT OFF CACHE BOOL "" FORCE)
@@ -77,6 +97,8 @@ if(MXR_BUILD_PLUGINS)
     set(_vst3_module_src ${vst3sdk_SOURCE_DIR}/public.sdk/source/vst/hosting/module_win32.cpp)
   elseif(APPLE)
     set(_vst3_module_src ${vst3sdk_SOURCE_DIR}/public.sdk/source/vst/hosting/module_mac.mm)
+    # module_mac.mm requires automatic reference counting.
+    set_source_files_properties(${_vst3_module_src} PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
   else()
     set(_vst3_module_src ${vst3sdk_SOURCE_DIR}/public.sdk/source/vst/hosting/module_linux.cpp)
   endif()
@@ -87,6 +109,9 @@ if(MXR_BUILD_PLUGINS)
     ${_vst3_module_src}
   )
   target_link_libraries(mxr_vst3 PUBLIC mxr_core PRIVATE sdk_hosting)
+  if(APPLE)
+    target_link_libraries(mxr_vst3 PUBLIC "-framework Cocoa" "-framework CoreFoundation")
+  endif()
 endif()
 
 if(MXR_BUILD_UI)
