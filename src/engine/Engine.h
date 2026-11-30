@@ -65,6 +65,9 @@ public:
     bool loadFileAsset(const std::string& path);
     std::string createToneAsset(double seconds, double frequency);
     double assetDurationSeconds(const std::string& key) const;
+    std::shared_ptr<const AudioClipData> asset(const std::string& key) const {
+        return assets_.get(key);
+    }
 
     void rebuildPlan(const Project& project);
     void setTrackGain(TrackId id, float gain);

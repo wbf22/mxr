@@ -99,6 +99,8 @@ private:
     void keyboardNoteOff(int pitch);
     void releaseKeyboardNotes();
     void toggleKeyboard();
+    void appendWaveform(Rml::Element* clip_element, const Clip& clip);
+    const std::vector<float>& peaksForSource(const std::string& source);
 
     void openPianoRoll(TrackId track_id, ClipId clip_id);
     void closePianoRoll();
@@ -171,6 +173,8 @@ private:
     Rml::Element* keyboardKeys_ = nullptr;
     bool keyboardVisible_ = false;
     std::set<int> activeKeyboardPitches_;
+
+    std::map<std::string, std::vector<float>> peakCache_;
 
     std::vector<Rml::Element*> laneElements_;
     std::vector<FaderRef> faderRefs_;

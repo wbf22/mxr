@@ -270,12 +270,33 @@ button.primary:hover {
 	position: absolute;
 	top: 8px;
 	height: 48px;
+	box-sizing: border-box;
 	background: #334a9e;
 	border: 1px #4a68c8;
 	color: #f2f4ff;
 	font-size: 13px;
 	padding-left: 8px;
 	padding-top: 6px;
+}
+
+.clip-label {
+	position: relative;
+	z-index: 1;
+}
+
+.clip-note {
+	position: absolute;
+	height: 2px;
+	background: #dffff0;
+	opacity: 0.9;
+	z-index: 0;
+}
+
+.clip-wave {
+	position: absolute;
+	background: #aad6ff;
+	opacity: 0.65;
+	z-index: 0;
 }
 
 .clip:hover {

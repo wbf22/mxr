@@ -68,6 +68,12 @@ std::string px(double value) {
     return std::to_string(static_cast<int>(value)) + "px";
 }
 
+std::string pct(double value) {
+    char buffer[32];
+    std::snprintf(buffer, sizeof(buffer), "%.3f%%", value);
+    return buffer;
+}
+
 Rml::String formatBeats(double beats) {
     char buffer[32];
     std::snprintf(buffer, sizeof(buffer), "%.2f", beats);
@@ -521,11 +527,35 @@ void App::rebuildTimeline() {
             element->SetId(makeClipId(track.id, clip.id));
             element->SetProperty("left", std::to_string(static_cast<int>(clip.startBeats * kPixelsPerBeat)) + "px");
             element->SetProperty("width", std::to_string(static_cast<int>(clip.lengthBeats * kPixelsPerBeat)) + "px");
-            element->SetInnerRML(clip.name);
             element->AddEventListener("mousedown", this);
             if (clip.type == ClipType::Midi) {
                 element->AddEventListener("dblclick", this);
             }
+
+            Rml::Element* clipRaw = element.get();
+            if (clip.type == ClipType::Midi) {
+                const double clipLen = std::max(clip.lengthBeats, 0.001);
+                for (const MidiNote& note : clip.notes) {
+                    Rml::ElementPtr noteEl = document_->CreateElement("div");
+                    noteEl->SetClass("clip-note", true);
+                    const double left = std::clamp(note.startBeats / clipLen, 0.0, 1.0) * 100.0;
+                    const double width = std::clamp(note.lengthBeats / clipLen, 0.02, 1.0) * 100.0;
+                    const double pitchT =
+                        std::clamp((note.pitch - 36.0) / (84.0 - 36.0), 0.0, 1.0);
+                    noteEl->SetProperty("left", pct(left));
+                    noteEl->SetProperty("width", pct(width));
+                    noteEl->SetProperty("top", pct((1.0 - pitchT) * 78.0 + 6.0));
+                    clipRaw->AppendChild(std::move(noteEl));
+                }
+            } else {
+                appendWaveform(clipRaw, clip);
+            }
+
+            Rml::ElementPtr label = document_->CreateElement("span");
+            label->SetClass("clip-label", true);
+            label->SetInnerRML(clip.name);
+            clipRaw->AppendChild(std::move(label));
+
             laneRaw->AppendChild(std::move(element));
         }
 
@@ -1356,6 +1386,55 @@ void App::buildKeyboard() {
     }
 
     keyboardKeys_->SetProperty("width", px(whiteCount * keyWidth));
+}
+
+void App::appendWaveform(Rml::Element* clip_element, const Clip& clip) {
+    const std::vector<float>& peaks = peaksForSource(clip.source);
+    if (peaks.empty()) return;
+
+    const int bars = static_cast<int>(peaks.size());
+    for (int i = 0; i < bars; ++i) {
+        Rml::ElementPtr bar = document_->CreateElement("div");
+        bar->SetClass("clip-wave", true);
+        const double amplitude = std::clamp(static_cast<double>(peaks[i]), 0.0, 1.0);
+        bar->SetProperty("left", pct(100.0 * i / bars));
+        bar->SetProperty("width", pct(100.0 / bars));
+        bar->SetProperty("top", pct((1.0 - amplitude) * 50.0));
+        bar->SetProperty("height", pct(amplitude * 100.0));
+        clip_element->AppendChild(std::move(bar));
+    }
+}
+
+const std::vector<float>& App::peaksForSource(const std::string& source) {
+    const auto existing = peakCache_.find(source);
+    if (existing != peakCache_.end()) return existing->second;
+
+    std::vector<float> peaks;
+    const std::shared_ptr<const AudioClipData> data = engine_.asset(source);
+    if (data && data->frameCount() > 0) {
+        constexpr int kBars = 80;
+        const std::size_t frames = data->frameCount();
+        const int channels = std::max(1, data->channels);
+        peaks.assign(kBars, 0.0f);
+
+        for (int bar = 0; bar < kBars; ++bar) {
+            const std::size_t start = frames * bar / kBars;
+            const std::size_t end = std::max(start + 1, frames * (bar + 1) / kBars);
+            float peak = 0.0f;
+            for (std::size_t frame = start; frame < end && frame < frames; ++frame) {
+                peak = std::max(peak, std::fabs(data->samples[frame * channels]));
+            }
+            peaks[bar] = peak;
+        }
+
+        float globalMax = 0.0f;
+        for (float value : peaks) globalMax = std::max(globalMax, value);
+        if (globalMax > 1e-6f) {
+            for (float& value : peaks) value /= globalMax;
+        }
+    }
+
+    return peakCache_.emplace(source, std::move(peaks)).first->second;
 }
 
 void App::updateRecordingPreview() {
