@@ -54,6 +54,7 @@
 	<div id="piano-roll" class="hidden">
 		<div id="pr-header">
 			<span id="pr-title">MIDI Editor</span>
+			<button data-event-click="quantize_notes">Quantize</button>
 			<button data-event-click="close_piano_roll">Close</button>
 		</div>
 		<div id="pr-body">

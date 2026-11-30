@@ -57,7 +57,8 @@ private:
         Fader,
         MidiMove,
         MidiResizeLeft,
-        MidiResizeRight
+        MidiResizeRight,
+        SelectBox
     };
     enum class SlotMode { None, Source, Plugins };
 
@@ -115,11 +116,16 @@ private:
     void closePianoRoll();
     void buildPianoRoll();
     void handleGridDoubleClick(Rml::Element* target, float mouse_x, float mouse_y);
-    void beginNoteDrag(Rml::Element* element, float mouse_x, float mouse_y);
+    void beginNoteDrag(const Rml::String& element_id, float mouse_x, float mouse_y, int edge);
     void updateNoteDrag(float mouse_x, float mouse_y);
     void endNoteDrag();
-    void selectNote(std::uint64_t note_id);
-    void deleteSelectedNote();
+    void updateNoteElement(std::uint64_t note_id, const MidiNote& note);
+    void beginBoxSelect(float mouse_x, float mouse_y);
+    void updateBoxSelect(float mouse_x, float mouse_y);
+    void endBoxSelect();
+    void refreshNoteSelection();
+    void quantizeNotes();
+    void deleteSelectedNotes();
 
     static bool parseClipId(const Rml::String& element_id, TrackId& track_id, ClipId& clip_id);
     static bool parseFaderId(const Rml::String& element_id, TrackId& track_id);
@@ -152,12 +158,22 @@ private:
     Rml::Element* prRuler_ = nullptr;
     int prTotalSteps_ = 16;
 
-    std::uint64_t selectedNote_ = 0;
-    std::uint64_t dragNoteId_ = 0;
-    Rml::Element* dragNoteElement_ = nullptr;
-    MidiNote dragNoteOriginal_;
-    MidiNote dragNotePending_;
+    std::set<std::uint64_t> selectedNotes_;
+
+    std::map<std::uint64_t, MidiNote> dragNotesOriginal_;
+    std::map<std::uint64_t, MidiNote> dragNotesPending_;
+    std::uint64_t dragGrabNoteId_ = 0;
     double dragNoteGrabBeats_ = 0.0;
+
+    std::uint64_t dragResizeId_ = 0;
+    MidiNote dragResizeOriginal_;
+    MidiNote dragResizePending_;
+
+    bool boxMoved_ = false;
+    float boxStartX_ = 0.0f;
+    float boxStartY_ = 0.0f;
+    std::set<std::uint64_t> boxBaseSelection_;
+    Rml::Element* boxElement_ = nullptr;
     Rml::Element* slotWindow_ = nullptr;
     Rml::Element* swTitle_ = nullptr;
     Rml::Element* swChain_ = nullptr;

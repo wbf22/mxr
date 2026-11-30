@@ -600,6 +600,7 @@ scrollbarcorner {
 
 .pr-note {
 	position: absolute;
+	cursor: move;
 	background: #4a68c8;
 	border: 1px #7d95e0;
 }
@@ -611,4 +612,28 @@ scrollbarcorner {
 .pr-note.selected {
 	background: #ffd166;
 	border: 1px #fff3c4;
+}
+
+.note-handle {
+	position: absolute;
+	top: 0;
+	height: 100%;
+	width: 6px;
+	cursor: resize;
+	z-index: 2;
+}
+
+.note-handle.left {
+	left: 0;
+}
+
+.note-handle.right {
+	right: 0;
+}
+
+.note-select-box {
+	position: absolute;
+	background-color: rgba(74, 104, 200, 0.2);
+	border: 1px #ffd166;
+	z-index: 5;
 }
