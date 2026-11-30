@@ -228,6 +228,19 @@ button.primary:hover {
 	border-bottom: 2px #3a5bd0;
 }
 
+.add-track-row {
+	padding: 6px 10px;
+	font-size: 12px;
+	color: #9aa0b5;
+	background: #171923;
+	border-bottom: 1px #23262f;
+}
+
+.add-track-row:hover {
+	color: #e8e8ee;
+	background: #1f2436;
+}
+
 .clip {
 	position: absolute;
 	top: 8px;

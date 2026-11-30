@@ -184,10 +184,6 @@ bool App::init() {
             t.playing.store(!t.playing.load());
         });
     constructor.BindEventCallback(
-        "add_track", [this](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
-            addTrack();
-        });
-    constructor.BindEventCallback(
         "load_file", [this](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
             const std::string path = model_.file_path;
             if (!engine_.loadFileAsset(path)) return;
@@ -259,6 +255,8 @@ bool App::init() {
     engine_.rebuildPlan(project_);
 
     document_->Show();
+
+    scanPlugins();
 
     lastPlaying_ = project_.transport().playing.load();
     return true;
@@ -513,6 +511,13 @@ void App::rebuildTimeline() {
         rows_->AppendChild(std::move(row));
         laneElements_.push_back(laneRaw);
     }
+
+    Rml::ElementPtr addTrack = document_->CreateElement("div");
+    addTrack->SetClass("add-track-row", true);
+    addTrack->SetId("newtrack");
+    addTrack->SetInnerRML("+ New Track");
+    addTrack->AddEventListener("mousedown", this);
+    rows_->AppendChild(std::move(addTrack));
 
     lastRevision_ = project_.revision();
 }
@@ -1200,6 +1205,9 @@ void App::ProcessEvent(Rml::Event& event) {
         const float mouse_x = event.GetParameter<float>("mouse_x", 0.0f);
         if (id == "ruler") {
             beginSeek(mouse_x);
+            event.StopPropagation();
+        } else if (id == "newtrack") {
+            addTrack();
             event.StopPropagation();
         } else if (id.rfind("clip:", 0) == 0) {
             beginClipDrag(element, mouse_x);

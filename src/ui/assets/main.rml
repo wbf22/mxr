@@ -15,7 +15,6 @@
 		<button data-event-click="load_file">Load</button>
 		<button data-event-click="add_tone">Tone</button>
 		<button data-event-click="add_midi">MIDI</button>
-		<button data-event-click="add_track">New Track</button>
 		<button data-event-click="remove_clip">Remove</button>
 		<button data-event-click="undo">Undo</button>
 		<button data-event-click="redo">Redo</button>
