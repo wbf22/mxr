@@ -181,6 +181,7 @@ private:
     Rml::Element* ruler_ = nullptr;
     Rml::Element* rulerClip_ = nullptr;
     Rml::Element* playhead_ = nullptr;
+    Rml::Element* playheadClip_ = nullptr;
     Rml::Element* rows_ = nullptr;
     Rml::Element* timelineHScroll_ = nullptr;
     Rml::Element* timelineThumb_ = nullptr;

@@ -310,6 +310,7 @@ bool App::init() {
     ruler_ = document_->GetElementById("ruler");
     rulerClip_ = document_->GetElementById("ruler-clip");
     playhead_ = document_->GetElementById("playhead");
+    playheadClip_ = document_->GetElementById("playhead-clip");
     rows_ = document_->GetElementById("track-rows");
     timeline_ = document_->GetElementById("timeline");
     timelineHScroll_ = document_->GetElementById("timeline-hscroll");
@@ -366,7 +367,7 @@ bool App::init() {
 void App::shutdown() {
     context_ = nullptr;
     document_ = nullptr;
-    timeline_ = ruler_ = playhead_ = rows_ = nullptr;
+    timeline_ = ruler_ = playhead_ = playheadClip_ = rows_ = nullptr;
     pianoRoll_ = prKeys_ = prGrid_ = prScroll_ = prRuler_ = nullptr;
     slotWindow_ = swTitle_ = swChain_ = swList_ = nullptr;
     keyboardWindow_ = keyboardKeys_ = nullptr;
@@ -431,6 +432,7 @@ void App::frame() {
     }
     if (recording_ && !project_.transport().playing.load()) stopRecording();
     pollMidiInput();
+    engine_.pollPluginEditors();
     updateTimelineExtent();
 
     const double viewport = rulerClip_ ? rulerClip_->GetClientWidth() : 0.0;
@@ -810,9 +812,16 @@ void App::rebuildTimeline() {
 }
 
 void App::updatePlayhead() {
+    if (!ruler_ || !playhead_ || !playheadClip_) return;
     const double position = project_.transport().positionBeats.load();
-    const float offset = ruler_->GetAbsoluteLeft() - timeline_->GetAbsoluteLeft();
+    // Offset relative to the clipped lane region so the playhead cannot slide
+    // over the track headers when the timeline is scrolled left.
+    const float offset = ruler_->GetAbsoluteLeft() - playheadClip_->GetAbsoluteLeft();
     const float left = offset + static_cast<float>(beatToX(position));
+    // Cull explicitly as well as relying on the clip: when the playhead's beat
+    // has scrolled off the left of the lane it would otherwise sit over the
+    // track headers.
+    playhead_->SetProperty("visibility", left >= 0.0f ? "visible" : "hidden");
     if (left != lastPlayheadLeft_) {
         lastPlayheadLeft_ = left;
         playhead_->SetProperty("left", std::to_string(static_cast<int>(left)) + "px");

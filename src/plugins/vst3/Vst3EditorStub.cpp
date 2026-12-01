@@ -14,4 +14,10 @@ bool showVst3Editor(Vst3Editor* /*editor*/) {
 
 void hideVst3Editor(Vst3Editor* /*editor*/) {}
 
+void pollVst3EditorEvents() {}
+
+Steinberg::FUnknown* vst3PluginFactoryContext() {
+    return nullptr;
+}
+
 } // namespace mxr

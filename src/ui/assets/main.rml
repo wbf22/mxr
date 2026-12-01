@@ -55,7 +55,7 @@
 			<div id="ruler-clip"><div id="ruler"></div></div>
 		</div>
 		<div id="track-rows"></div>
-		<div id="playhead"></div>
+		<div id="playhead-clip"><div id="playhead"></div></div>
 		<div id="timeline-hscroll" class="hidden"><div id="timeline-thumb"></div></div>
 	</div>
 	<div id="slot-window" class="hidden">

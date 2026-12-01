@@ -43,6 +43,8 @@ public:
     virtual bool hasEditor() const { return false; }
     virtual bool openEditor() { return false; }
     virtual void closeEditor() {}
+    // Per-frame editor event servicing. Control thread only.
+    virtual void tickEditor() {}
 
     // Serialized plugin state (opaque bytes). Control thread only.
     virtual bool getState(std::vector<std::uint8_t>& /*out*/) const { return false; }

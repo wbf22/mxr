@@ -218,4 +218,10 @@ void hideVst3Editor(Vst3Editor* editor) {
     if (editor) editor->hide();
 }
 
+void pollVst3EditorEvents() {}
+
+st::FUnknown* vst3PluginFactoryContext() {
+    return nullptr;
+}
+
 } // namespace mxr

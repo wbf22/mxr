@@ -132,7 +132,11 @@ public:
         instrument_ = isInstrument;
 
         const VST3::Hosting::PluginFactory& factory = module_->getFactory();
-        factory.setHostContext(&hostApp_);
+        if (st::FUnknown* context = vst3PluginFactoryContext()) {
+            factory.setHostContext(context);
+        } else {
+            factory.setHostContext(&hostApp_);
+        }
 
         bool found = false;
         VST3::UID classId;
@@ -274,6 +278,10 @@ public:
     void closeEditor() override {
         if (editor_) hideVst3Editor(editor_);
     }
+
+    // Services the plugin's Linux run-loop file descriptors (e.g. its editor
+    // connection) from the control thread's frame loop.
+    void tickEditor() override { pollVst3EditorEvents(); }
 
     bool getState(std::vector<std::uint8_t>& out) const override {
         if (!component_) return false;

@@ -111,10 +111,12 @@ if(MXR_BUILD_PLUGINS)
     set(_vst3_module_src ${vst3sdk_SOURCE_DIR}/public.sdk/source/vst/hosting/module_linux.cpp)
   endif()
 
-  # Plugin editor hosting is only implemented for macOS for now; elsewhere the
-  # editor API is a no-op stub.
+  # Plugin editor hosting is implemented for macOS (Cocoa) and Linux (X11);
+  # other platforms fall back to a no-op stub.
   if(APPLE)
     set(_vst3_editor_src src/plugins/vst3/Vst3EditorMac.mm)
+  elseif(UNIX)
+    set(_vst3_editor_src src/plugins/vst3/Vst3EditorLinux.cpp)
   else()
     set(_vst3_editor_src src/plugins/vst3/Vst3EditorStub.cpp)
   endif()
@@ -128,6 +130,9 @@ if(MXR_BUILD_PLUGINS)
   target_link_libraries(mxr_vst3 PUBLIC mxr_core PRIVATE sdk_hosting)
   if(APPLE)
     target_link_libraries(mxr_vst3 PUBLIC "-framework Cocoa" "-framework CoreFoundation")
+  elseif(UNIX)
+    find_package(X11 REQUIRED)
+    target_link_libraries(mxr_vst3 PRIVATE X11::X11)
   endif()
 endif()
 

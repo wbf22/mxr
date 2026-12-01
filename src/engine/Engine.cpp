@@ -479,6 +479,10 @@ void Engine::closePluginEditor(std::uint64_t slotId) {
     if (it != pluginInstances_.end()) it->second->closeEditor();
 }
 
+void Engine::pollPluginEditors() {
+    for (auto& entry : pluginInstances_) entry.second->tickEditor();
+}
+
 bool Engine::pluginState(std::uint64_t slotId, std::vector<std::uint8_t>& out) const {
     auto it = pluginInstances_.find(slotId);
     if (it == pluginInstances_.end()) return false;
