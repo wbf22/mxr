@@ -89,7 +89,18 @@ bool fitToText(Rml::Element* element, const Rml::String& sample, int padding_px)
     if (!element) return false;
     const int text_width = Rml::ElementUtilities::GetStringWidth(element, sample);
     if (text_width <= 0) return false;
-    element->SetProperty("width", px(static_cast<double>(text_width + padding_px)));
+    // These fields use border-box sizing, so the specified width covers the
+    // text plus the element's own padding and borders.
+    float frame = 0.0f;
+    const Rml::ComputedValues& computed = element->GetComputedValues();
+    if (computed.box_sizing() == Rml::Style::BoxSizing::BorderBox) {
+        if (computed.padding_left().type == Rml::Style::LengthPercentage::Length)
+            frame += computed.padding_left().value;
+        if (computed.padding_right().type == Rml::Style::LengthPercentage::Length)
+            frame += computed.padding_right().value;
+        frame += computed.border_left_width() + computed.border_right_width();
+    }
+    element->SetProperty("width", px(static_cast<double>(text_width + padding_px) + frame));
     return true;
 }
 
@@ -455,9 +466,9 @@ void App::frame() {
     // Size the numeric controls to their widest content once the fonts are
     // resolved (two-digit time signature, three-digit tempo).
     if (!controlsSized_) {
-        const bool num = fitToText(tsNumSelect_, "16", 8);
-        const bool den = fitToText(tsDenSelect_, "16", 8);
-        const bool tempo = fitToText(tempoInput_, "999", 12);
+        const bool num = fitToText(tsNumSelect_, "16", 12);
+        const bool den = fitToText(tsDenSelect_, "16", 12);
+        const bool tempo = fitToText(tempoInput_, "999", 14);
         controlsSized_ = num && den && tempo;
     }
 

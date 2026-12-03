@@ -46,6 +46,7 @@ div {
 
 .ts-select {
 	text-align: center;
+	width: 60dp;
 }
 
 #topbar > .ts-select,
@@ -61,8 +62,70 @@ input {
 	width: 140dp;
 }
 
+input,
+select {
+	box-sizing: border-box;
+	flex-shrink: 0;
+	background: #12141c;
+	border: 1dp #454b63;
+	color: #e8e8ee;
+	padding: 4dp 8dp;
+	font-size: 14dp;
+}
+
+input:hover,
+select:hover {
+	border-color: #5a6280;
+}
+
+input:focus,
+select:focus {
+	border-color: #5773e0;
+	background: #181b28;
+}
+
+input:placeholder-shown {
+	color: #6a7088;
+}
+
+select {
+	text-align: left;
+}
+
+select selectvalue {
+	color: #e8e8ee;
+	margin-right: 22dp;
+}
+
+select selectarrow {
+	display: inline-block;
+	width: 0;
+	height: 0;
+	border-left: 5dp transparent;
+	border-right: 5dp transparent;
+	border-top: 6dp #a9adc0;
+}
+
+select selectbox {
+	box-sizing: border-box;
+	background: #1b1d27;
+	border: 1dp #454b63;
+	padding: 3dp 0;
+}
+
+select selectbox option {
+	padding: 5dp 10dp;
+	background: #1b1d27;
+	color: #dfe3f0;
+}
+
+select selectbox option:hover {
+	background: #3a5bd0;
+	color: #ffffff;
+}
+
 input.tempo-input {
-	width: 56dp;
+	width: 76dp;
 }
 
 button {
