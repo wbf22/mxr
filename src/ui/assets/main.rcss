@@ -6,6 +6,8 @@ body {
 	background: #12131a;
 	width: 100%;
 	height: 100%;
+	display: flex;
+	flex-direction: column;
 }
 
 div {
@@ -15,6 +17,7 @@ div {
 #topbar {
 	display: flex;
 	align-items: center;
+	flex: 0 0 auto;
 	height: 46dp;
 	padding-left: 12dp;
 	padding-right: 12dp;
@@ -42,15 +45,20 @@ div {
 }
 
 .ts-select {
-	width: 52dp;
+	text-align: center;
+}
+
+#topbar > .ts-select,
+#topbar > .ts-sep {
+	margin-right: 3dp;
+}
+
+.midi-select {
+	width: 180dp;
 }
 
 input {
 	width: 140dp;
-}
-
-input.path {
-	width: 240dp;
 }
 
 input.tempo-input {
@@ -81,25 +89,38 @@ button.primary:hover {
 
 #timeline {
 	position: relative;
-	width: 100%;
-	height: 460dp;
+	flex: 1 1 auto;
+	min-height: 0;
+	display: flex;
+	flex-direction: column;
 	overflow: hidden;
 	background: #14161e;
 }
 
 #ruler-row {
 	display: flex;
+	flex: 0 0 auto;
+}
+
+#track-rows {
+	flex: 1 1 auto;
+	min-height: 0;
+	width: 100%;
+	box-sizing: border-box;
+	overflow: hidden;
+	padding-bottom: 24dp;
 }
 
 .row-gutter {
-	width: 170dp;
+	flex: 0 0 170dp;
 	height: 28dp;
 	background: #191b24;
 	border-bottom: 1dp #2a2d3a;
 }
 
 #ruler-clip {
-	flex: 1;
+	flex: 1 1 0;
+	min-width: 0;
 	overflow: hidden;
 }
 
@@ -131,17 +152,36 @@ button.primary:hover {
 }
 
 .track-row {
+	position: relative;
 	display: flex;
+	width: 100%;
+	box-sizing: border-box;
+	min-height: 64dp;
 }
 
 .track-header {
-	width: 170dp;
+	flex: 0 0 170dp;
+	box-sizing: border-box;
+	overflow: hidden;
 	background: #1b1d27;
 	border-bottom: 1dp #23262f;
 }
 
 .track-header.selected {
 	background: #20263a;
+}
+
+.track-header.master {
+	background: #241d33;
+	border-top: 2dp #5a3f7a;
+}
+
+.track-header.master.selected {
+	background: #2f2444;
+}
+
+.lane.master {
+	background: #1a1626;
 }
 
 .slot-row {
@@ -250,9 +290,11 @@ button.primary:hover {
 }
 
 .lane {
-	position: relative;
-	flex: 1;
-	height: 64dp;
+	position: absolute;
+	left: 170dp;
+	right: 0;
+	top: 0;
+	bottom: 0;
 	overflow: hidden;
 	background: #161821;
 	border-bottom: 1dp #23262f;

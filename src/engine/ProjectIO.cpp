@@ -175,6 +175,80 @@ int toInt(const std::vector<std::string>& row, std::size_t index, int fallback) 
     }
 }
 
+using PendingStates = std::vector<std::pair<std::uint64_t, std::vector<std::uint8_t>>>;
+
+void writeTrackCsv(const fs::path& dir, const Track& track, const Project& project) {
+    std::ofstream out(dir / "track.csv");
+    out << "key,value\n";
+    out << "name," << csvEscape(track.name) << "\n";
+    out << "volume," << num(project.params().value(track.volumeParam)) << "\n";
+}
+
+void writeTrackPlugins(const fs::path& dir, const Track& track, const Engine& engine) {
+    std::ofstream out(dir / "plugins.csv");
+    out << "kind,order,name,path,uid,pluginId,statefile\n";
+
+    auto writeSlot = [&](const char* kind, int order, const PluginSlot& slot,
+                         const std::string& stateFile) {
+        out << kind << "," << order << "," << csvEscape(slot.name) << ","
+            << csvEscape(slot.path) << "," << csvEscape(slot.uid) << ","
+            << csvEscape(slot.pluginId) << "," << csvEscape(stateFile) << "\n";
+    };
+
+    std::set<std::string> usedNames;
+    auto stateFileName = [&](const PluginSlot& slot) {
+        std::string base = sanitizeFileName(slot.name);
+        if (base.size() > 64) base.resize(64);
+        std::string file = base + ".bin";
+        int suffix = 1;
+        while (!usedNames.insert(file).second) {
+            file = base + "_" + std::to_string(suffix++) + ".bin";
+        }
+        return file;
+    };
+    auto saveState = [&](const PluginSlot& slot) -> std::string {
+        const std::string file = stateFileName(slot);
+        std::vector<std::uint8_t> state;
+        if (engine.pluginState(slot.id, state) && !state.empty()) {
+            writeBinary(dir / file, state);
+            return file;
+        }
+        return {};
+    };
+
+    if (track.instrument) {
+        const PluginSlot& slot = *track.instrument;
+        writeSlot("instrument", 0, slot, saveState(slot));
+    }
+    int order = 0;
+    for (const PluginSlot& slot : track.inserts) {
+        writeSlot("insert", order, slot, saveState(slot));
+        ++order;
+    }
+}
+
+void loadTrackPlugins(const fs::path& dir, TrackId trackId, Project& project,
+                      PendingStates& pendingStates) {
+    for (const auto& row : readCsv(dir / "plugins.csv")) {
+        if (row.size() < 6) continue;
+        PluginSlot slot;
+        slot.id = project.allocId();
+        slot.name = row[2];
+        slot.path = row[3];
+        slot.uid = row[4];
+        slot.pluginId = row[5];
+        if (row[0] == "instrument") {
+            project.setInstrument(trackId, slot);
+        } else if (row[0] == "insert") {
+            project.addPlugin(trackId, slot);
+        }
+        if (row.size() >= 7 && !row[6].empty()) {
+            std::vector<std::uint8_t> state = readBinary(dir / row[6]);
+            if (!state.empty()) pendingStates.emplace_back(slot.id, std::move(state));
+        }
+    }
+}
+
 } // namespace
 
 bool saveProject(const Project& project, const Engine& engine, const std::string& directory,
@@ -208,55 +282,8 @@ bool saveProject(const Project& project, const Engine& engine, const std::string
         const fs::path trackDir = fs::path(directory) / ("track" + std::to_string(index++));
         fs::create_directories(trackDir, ec);
 
-        {
-            std::ofstream out(trackDir / "track.csv");
-            out << "key,value\n";
-            out << "name," << csvEscape(track.name) << "\n";
-            out << "volume," << num(project.params().value(track.volumeParam)) << "\n";
-        }
-
-        {
-            std::ofstream out(trackDir / "plugins.csv");
-            out << "kind,order,name,path,uid,pluginId,statefile\n";
-
-            auto writeSlot = [&](const char* kind, int order, const PluginSlot& slot,
-                                 const std::string& stateFile) {
-                out << kind << "," << order << "," << csvEscape(slot.name) << ","
-                    << csvEscape(slot.path) << "," << csvEscape(slot.uid) << ","
-                    << csvEscape(slot.pluginId) << "," << csvEscape(stateFile) << "\n";
-            };
-
-            std::set<std::string> usedNames;
-            auto stateFileName = [&](const PluginSlot& slot) {
-                std::string base = sanitizeFileName(slot.name);
-                if (base.size() > 64) base.resize(64);
-                std::string file = base + ".bin";
-                int suffix = 1;
-                while (!usedNames.insert(file).second) {
-                    file = base + "_" + std::to_string(suffix++) + ".bin";
-                }
-                return file;
-            };
-            auto saveState = [&](const PluginSlot& slot) -> std::string {
-                const std::string file = stateFileName(slot);
-                std::vector<std::uint8_t> state;
-                if (engine.pluginState(slot.id, state) && !state.empty()) {
-                    writeBinary(trackDir / file, state);
-                    return file;
-                }
-                return {};
-            };
-
-            if (track.instrument) {
-                const PluginSlot& slot = *track.instrument;
-                writeSlot("instrument", 0, slot, saveState(slot));
-            }
-            int order = 0;
-            for (const PluginSlot& slot : track.inserts) {
-                writeSlot("insert", order, slot, saveState(slot));
-                ++order;
-            }
-        }
+        writeTrackCsv(trackDir, track, project);
+        writeTrackPlugins(trackDir, track, engine);
 
         std::ofstream out(trackDir / "clips.csv");
         out << "clip_id,name,type,file,start_beats,length_beats\n";
@@ -275,6 +302,13 @@ bool saveProject(const Project& project, const Engine& engine, const std::string
                 << (clip.type == ClipType::Midi ? "midi" : "audio") << "," << csvEscape(file) << ","
                 << num(clip.startBeats) << "," << num(clip.lengthBeats) << "\n";
         }
+    }
+
+    {
+        const fs::path masterDir = fs::path(directory) / "master";
+        fs::create_directories(masterDir, ec);
+        writeTrackCsv(masterDir, project.master(), project);
+        writeTrackPlugins(masterDir, project.master(), engine);
     }
 
     return true;
@@ -343,24 +377,7 @@ bool loadProject(Project& project, Engine& engine, const std::string& directory,
             project.params().setValue(track->volumeParam, volume);
         }
 
-        for (const auto& row : readCsv(trackDir / "plugins.csv")) {
-            if (row.size() < 6) continue;
-            PluginSlot slot;
-            slot.id = project.allocId();
-            slot.name = row[2];
-            slot.path = row[3];
-            slot.uid = row[4];
-            slot.pluginId = row[5];
-            if (row[0] == "instrument") {
-                project.setInstrument(trackId, slot);
-            } else if (row[0] == "insert") {
-                project.addPlugin(trackId, slot);
-            }
-            if (row.size() >= 7 && !row[6].empty()) {
-                std::vector<std::uint8_t> state = readBinary(trackDir / row[6]);
-                if (!state.empty()) pendingStates.emplace_back(slot.id, std::move(state));
-            }
-        }
+        loadTrackPlugins(trackDir, trackId, project, pendingStates);
 
         for (const auto& row : readCsv(trackDir / "clips.csv")) {
             if (row.size() < 6) continue;
@@ -393,6 +410,17 @@ bool loadProject(Project& project, Engine& engine, const std::string& directory,
 
     if (project.tracks().empty()) {
         project.addTrack("Track 1");
+    }
+
+    const fs::path masterDir = fs::path(directory) / "master";
+    if (fs::is_directory(masterDir)) {
+        for (const auto& row : readCsv(masterDir / "track.csv")) {
+            if (row.size() >= 2 && row[0] == "volume") {
+                project.params().setValue(project.master().volumeParam,
+                                          static_cast<float>(toDouble(row, 1, 1.0)));
+            }
+        }
+        loadTrackPlugins(masterDir, kMasterTrackId, project, pendingStates);
     }
 
     // Instances must exist before their saved state can be applied.

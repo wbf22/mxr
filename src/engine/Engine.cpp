@@ -26,6 +26,9 @@ Engine::Engine(Project& project) : project_(project) {
     for (auto& channel : scratch_) {
         channel.assign(kScratchFrames, 0.0f);
     }
+    for (auto& channel : masterScratch_) {
+        channel.assign(kScratchFrames, 0.0f);
+    }
 
     ma_device_config config = ma_device_config_init(ma_device_type_playback);
     config.playback.format = ma_format_f32;
@@ -61,8 +64,19 @@ bool Engine::start() {
     if (!device_) return false;
     if (ma_device_start(device_) != MA_SUCCESS) return false;
     running_ = true;
-    midiInput_.start([this](const MidiEvent& event) { submitMidi(event); });
+    startMidiInput();
     return true;
+}
+
+void Engine::startMidiInput() {
+    midiInput_.start([this](const MidiEvent& event) { submitMidi(event); }, midiDeviceId_);
+    midiDeviceId_ = midiInput_.currentDevice();
+}
+
+bool Engine::selectMidiDevice(const std::string& deviceId) {
+    const bool ok = midiInput_.start([this](const MidiEvent& event) { submitMidi(event); }, deviceId);
+    midiDeviceId_ = midiInput_.currentDevice();
+    return ok;
 }
 
 void Engine::stop() {
@@ -216,6 +230,9 @@ void Engine::renderIdle(float* interleaved, int channels, int frames) {
         const int count = std::min(kScratchFrames, frames - base);
         float* scratch[kScratchChannels] = {scratch_[0].data(), scratch_[1].data()};
 
+        std::memset(masterScratch_[0].data(), 0, sizeof(float) * static_cast<std::size_t>(count));
+        std::memset(masterScratch_[1].data(), 0, sizeof(float) * static_cast<std::size_t>(count));
+
         for (const auto& track : plan->tracks) {
             if (!track->instrument && track->inserts.empty()) continue;
 
@@ -244,11 +261,46 @@ void Engine::renderIdle(float* interleaved, int channels, int frames) {
 
             const float gain = track->gain.load(std::memory_order_relaxed);
             for (int i = 0; i < count; ++i) {
-                interleaved[(base + i) * channels] += scratch[0][i] * gain;
-                if (channels > 1) {
-                    interleaved[(base + i) * channels + 1] += scratch[1][i] * gain;
-                }
+                masterScratch_[0][i] += scratch[0][i] * gain;
+                masterScratch_[1][i] += scratch[1][i] * gain;
             }
+        }
+
+        ProcessContext masterCtx;
+        masterCtx.sampleRate = sampleRate_;
+        masterCtx.blockSize = count;
+        masterCtx.positionBeats = positionBeats;
+        masterCtx.beatsPerBlock = framesPerBeat > 0.0 ? count / framesPerBeat : 0.0;
+        masterCtx.tempo = tempo;
+        masterCtx.samplePosition = blockStartFrame + base;
+        masterCtx.playing = false;
+        applyMaster(plan, interleaved + static_cast<std::size_t>(base) * channels, channels,
+                    count, masterCtx);
+    }
+}
+
+void Engine::applyMaster(const RenderPlan* plan, float* interleaved, int channels, int count,
+                         const ProcessContext& ctx) {
+    float* bus[kScratchChannels] = {masterScratch_[0].data(), masterScratch_[1].data()};
+
+    if (plan && plan->master) {
+        for (AudioNode* insert : plan->master->inserts) {
+            if (insert) insert->process(ctx, bus, kScratchChannels, count);
+        }
+        const float gain = plan->master->gain.load(std::memory_order_relaxed);
+        for (int i = 0; i < count; ++i) {
+            interleaved[i * channels] += bus[0][i] * gain;
+            if (channels > 1) {
+                interleaved[i * channels + 1] += bus[1][i] * gain;
+            }
+        }
+        return;
+    }
+
+    for (int i = 0; i < count; ++i) {
+        interleaved[i * channels] += bus[0][i];
+        if (channels > 1) {
+            interleaved[i * channels + 1] += bus[1][i];
         }
     }
 }
@@ -261,6 +313,15 @@ void Engine::flushNotesOff(float* interleaved, int channels, int frames) {
     float* scratch[kScratchChannels] = {scratch_[0].data(), scratch_[1].data()};
     const double tempo = tempoAt(plan->tempoMap, project_.transport().positionBeats.load());
 
+    std::memset(masterScratch_[0].data(), 0, sizeof(float) * static_cast<std::size_t>(count));
+    std::memset(masterScratch_[1].data(), 0, sizeof(float) * static_cast<std::size_t>(count));
+
+    ProcessContext masterCtx;
+    masterCtx.sampleRate = sampleRate_;
+    masterCtx.blockSize = count;
+    masterCtx.tempo = tempo;
+    masterCtx.playing = false;
+
     for (const auto& track : plan->tracks) {
         if (!track->instrument) continue;
 
@@ -268,21 +329,17 @@ void Engine::flushNotesOff(float* interleaved, int channels, int frames) {
         std::memset(scratch[0], 0, sizeof(float) * static_cast<std::size_t>(count));
         std::memset(scratch[1], 0, sizeof(float) * static_cast<std::size_t>(count));
 
-        ProcessContext ctx;
-        ctx.sampleRate = sampleRate_;
-        ctx.blockSize = count;
-        ctx.tempo = tempo;
-        ctx.playing = false;
+        ProcessContext ctx = masterCtx;
         track->instrument->process(ctx, scratch, kScratchChannels, count);
 
         const float gain = track->gain.load(std::memory_order_relaxed);
         for (int i = 0; i < count; ++i) {
-            interleaved[i * channels] += scratch[0][i] * gain;
-            if (channels > 1) {
-                interleaved[i * channels + 1] += scratch[1][i] * gain;
-            }
+            masterScratch_[0][i] += scratch[0][i] * gain;
+            masterScratch_[1][i] += scratch[1][i] * gain;
         }
     }
+
+    applyMaster(plan, interleaved, channels, count, masterCtx);
 }
 
 void Engine::render(float* interleaved, int channels, int frames) {
@@ -330,6 +387,11 @@ void Engine::render(float* interleaved, int channels, int frames) {
         if (plan) {
             float* scratch[kScratchChannels] = {scratch_[0].data(), scratch_[1].data()};
 
+            std::memset(masterScratch_[0].data(), 0,
+                        sizeof(float) * static_cast<std::size_t>(count));
+            std::memset(masterScratch_[1].data(), 0,
+                        sizeof(float) * static_cast<std::size_t>(count));
+
             for (const auto& track : plan->tracks) {
                 std::memset(scratch[0], 0, sizeof(float) * static_cast<std::size_t>(count));
                 std::memset(scratch[1], 0, sizeof(float) * static_cast<std::size_t>(count));
@@ -361,12 +423,21 @@ void Engine::render(float* interleaved, int channels, int frames) {
 
                 const float gain = track->gain.load(std::memory_order_relaxed);
                 for (int i = 0; i < count; ++i) {
-                    interleaved[(base + i) * channels] += scratch[0][i] * gain;
-                    if (channels > 1) {
-                        interleaved[(base + i) * channels + 1] += scratch[1][i] * gain;
-                    }
+                    masterScratch_[0][i] += scratch[0][i] * gain;
+                    masterScratch_[1][i] += scratch[1][i] * gain;
                 }
             }
+
+            ProcessContext masterCtx;
+            masterCtx.sampleRate = sampleRate_;
+            masterCtx.blockSize = count;
+            masterCtx.positionBeats = beats;
+            masterCtx.beatsPerBlock = count / framesPerBeat;
+            masterCtx.tempo = tempo;
+            masterCtx.samplePosition = seconds * sampleRate_;
+            masterCtx.playing = true;
+            applyMaster(plan, interleaved + static_cast<std::size_t>(base) * channels, channels,
+                        count, masterCtx);
         }
 
         base += count;
@@ -457,6 +528,17 @@ void Engine::rebuildPlan(const Project& project) {
         next->tracks.push_back(std::move(renderTrack));
     }
 
+    auto masterRender = std::make_unique<RenderTrack>();
+    masterRender->id = kMasterTrackId;
+    masterRender->gain.store(project.params().value(project.master().volumeParam),
+                             std::memory_order_relaxed);
+    for (const PluginSlot& slot : project.master().inserts) {
+        if (AudioNode* node = ensureInstance(slot, false)) {
+            masterRender->inserts.push_back(node);
+        }
+    }
+    next->master = std::move(masterRender);
+
     const RenderPlan* old = plan_.exchange(next, std::memory_order_acq_rel);
     const std::uint64_t generation = audioBlocks_.load(std::memory_order_acquire);
     if (old) {
@@ -498,6 +580,10 @@ bool Engine::setPluginState(std::uint64_t slotId, const std::vector<std::uint8_t
 void Engine::setTrackGain(TrackId id, float gain) {
     const RenderPlan* plan = plan_.load(std::memory_order_acquire);
     if (!plan) return;
+    if (plan->master && plan->master->id == id) {
+        plan->master->gain.store(gain, std::memory_order_relaxed);
+        return;
+    }
     for (const auto& track : plan->tracks) {
         if (track->id == id) {
             track->gain.store(gain, std::memory_order_relaxed);
@@ -510,6 +596,7 @@ void Engine::syncTrackGains(const Project& project) {
     for (const Track& track : project.tracks()) {
         setTrackGain(track.id, project.params().value(track.volumeParam));
     }
+    setTrackGain(kMasterTrackId, project.params().value(project.master().volumeParam));
 }
 
 void Engine::collectGarbage(std::uint64_t generation) {

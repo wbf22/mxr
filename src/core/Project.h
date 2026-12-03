@@ -1,6 +1,7 @@
 #pragma once
 
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -40,6 +41,11 @@ public:
     std::vector<Track>& tracks() { return tracks_; }
     const std::vector<Track>& tracks() const { return tracks_; }
 
+    // The master bus. Always present, never part of tracks(). Its inserts receive
+    // the summed output of every track.
+    Track& master() { return master_; }
+    const Track& master() const { return master_; }
+
     // Sorted time signature map; always contains at least one entry at position 0.
     const std::vector<TimeSignature>& timeSignatures() const { return timeSignatures_; }
 
@@ -76,6 +82,10 @@ public:
 
     TrackId addTrack(std::string name);
     Track* insertTrack(TrackId id, std::string name);
+    // Inserts a fully-formed track at `index` (clamped), assigning its volume
+    // parameter initialized to `volume`. Used to duplicate tracks; the caller
+    // supplies fresh ids for the track, its clips, and plugin slots.
+    Track* insertTrackAt(Track track, std::size_t index, float volume);
     bool removeTrack(TrackId id);
 
     // Removes all tracks/parameters and resets transport. Used when loading.
@@ -107,9 +117,12 @@ public:
     void markChanged() { ++revision_; }
 
 private:
+    void initMaster();
+
     ParameterStore params_;
     Transport transport_;
     std::vector<Track> tracks_;
+    Track master_;
     std::vector<TimeSignature> timeSignatures_ = {{0.0, 4, 4}};
     std::vector<TempoChange> tempoChanges_ = {{0.0, 120.0}};
     std::uint64_t nextId_ = 1;

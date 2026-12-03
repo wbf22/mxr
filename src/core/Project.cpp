@@ -7,15 +7,26 @@
 namespace mxr {
 
 Project::Project() {
+    initMaster();
     addTrack("Track 1");
 }
 
+void Project::initMaster() {
+    master_ = Track{};
+    master_.id = kMasterTrackId;
+    master_.name = "Master";
+    master_.volumeParam =
+        params_.create("Master Volume", ParamType::Float, {0.0f, 2.0f}, 1.0f);
+}
+
 Track* Project::findTrack(TrackId id) {
+    if (id == kMasterTrackId) return &master_;
     auto it = std::find_if(tracks_.begin(), tracks_.end(), [id](const Track& t) { return t.id == id; });
     return it == tracks_.end() ? nullptr : &*it;
 }
 
 const Track* Project::findTrack(TrackId id) const {
+    if (id == kMasterTrackId) return &master_;
     auto it = std::find_if(tracks_.begin(), tracks_.end(), [id](const Track& t) { return t.id == id; });
     return it == tracks_.end() ? nullptr : &*it;
 }
@@ -50,9 +61,19 @@ Track* Project::insertTrack(TrackId id, std::string name) {
     return &tracks_.back();
 }
 
+Track* Project::insertTrackAt(Track track, std::size_t index, float volume) {
+    track.volumeParam =
+        params_.create(track.name + " Volume", ParamType::Float, {0.0f, 2.0f}, volume);
+    if (index > tracks_.size()) index = tracks_.size();
+    auto it = tracks_.insert(tracks_.begin() + static_cast<std::ptrdiff_t>(index), std::move(track));
+    markChanged();
+    return &*it;
+}
+
 void Project::clear() {
     tracks_.clear();
     params_.clear();
+    initMaster();
     transport_.playing.store(false);
     transport_.positionBeats.store(0.0);
     timeSignatures_ = {{0.0, 4, 4}};
@@ -253,6 +274,7 @@ bool Project::removeTrack(TrackId id) {
 }
 
 bool Project::addClip(TrackId trackId, const Clip& clip) {
+    if (trackId == kMasterTrackId) return false; // the master bus has no clips
     Track* track = findTrack(trackId);
     if (!track) return false;
     track->clips.push_back(clip);
@@ -299,6 +321,7 @@ bool Project::moveClip(ClipId clipId, TrackId targetTrackId, double startBeats) 
     TrackId sourceTrackId = 0;
     const Clip* found = findClipAnywhere(clipId, &sourceTrackId);
     if (!found) return false;
+    if (targetTrackId == kMasterTrackId) return false;
     if (!findTrack(targetTrackId)) return false;
 
     Clip moved = *found;

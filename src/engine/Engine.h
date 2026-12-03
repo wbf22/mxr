@@ -47,6 +47,8 @@ struct RenderTrack {
 
 struct RenderPlan {
     std::vector<std::unique_ptr<RenderTrack>> tracks;
+    // The master bus. Every track's output is summed through its inserts and gain.
+    std::unique_ptr<RenderTrack> master;
     std::vector<TempoChange> tempoMap;
 };
 
@@ -94,6 +96,13 @@ public:
     int pollMidi(MidiEvent* out, int max);
     void setArmedTrack(TrackId id) { armedTrack_.store(id, std::memory_order_release); }
 
+    // MIDI input device picker. `listMidiDevices` enumerates the sources the OS
+    // exposes; `selectMidiDevice` reopens the input on a new source (an empty id
+    // picks the first available). `midiDeviceId` is the id actually open.
+    std::vector<MidiDeviceInfo> listMidiDevices() const { return MidiInput::listDevices(); }
+    bool selectMidiDevice(const std::string& deviceId);
+    const std::string& midiDeviceId() const { return midiDeviceId_; }
+
     // Live MIDI produced on the control thread (e.g. the on-screen keyboard),
     // monitored on the audio thread.
     void queueLocalMidi(const MidiEvent& event) { localMidi_.push(event); }
@@ -115,6 +124,11 @@ private:
                               double segmentStartSeconds, int frames, const ProcessContext& ctx);
     void renderIdle(float* interleaved, int channels, int frames);
     void flushNotesOff(float* interleaved, int channels, int frames);
+    void startMidiInput();
+    // Runs the accumulated master-bus scratch through the master inserts and
+    // gain, then mixes it into the interleaved output.
+    void applyMaster(const RenderPlan* plan, float* interleaved, int channels, int count,
+                     const ProcessContext& ctx);
     void collectGarbage(std::uint64_t generation);
 
     Project& project_;
@@ -132,6 +146,7 @@ private:
     std::map<std::uint64_t, std::unique_ptr<AudioNode>> pluginInstances_;
 
     MidiInput midiInput_;
+    std::string midiDeviceId_;
     SpscQueue<MidiEvent, 256> recordMidi_;  // MIDI thread -> control thread
     SpscQueue<MidiEvent, 256> monitorMidi_; // MIDI thread -> audio thread
     SpscQueue<MidiEvent, 256> localMidi_;   // control thread -> audio thread
@@ -140,6 +155,7 @@ private:
     int liveMidiCount_ = 0;
 
     std::vector<float> scratch_[kScratchChannels];
+    std::vector<float> masterScratch_[kScratchChannels];
 };
 
 } // namespace mxr

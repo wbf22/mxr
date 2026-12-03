@@ -12,6 +12,11 @@ namespace mxr {
 using TrackId = std::uint64_t;
 using ClipId = std::uint64_t;
 
+// Reserved id for the project's master bus. It is never returned by
+// Project::tracks(); reach it through Project::master()/findTrack(). Audio from
+// every track is summed through the master's insert chain and volume.
+inline constexpr TrackId kMasterTrackId = ~TrackId{0};
+
 enum class ClipType { Audio, Midi };
 
 struct MidiNote {

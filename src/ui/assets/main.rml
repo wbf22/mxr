@@ -30,7 +30,7 @@
 			<option value="15">15</option>
 			<option value="16">16</option>
 		</select>
-		<span class="muted">/</span>
+		<span class="muted ts-sep">/</span>
 		<select id="ts-den" class="ts-select" data-event-change="time_sig_changed">
 			<option value="1">1</option>
 			<option value="2">2</option>
@@ -38,10 +38,8 @@
 			<option value="8">8</option>
 			<option value="16">16</option>
 		</select>
-		<input class="path" type="text" data-value="file_path"/>
-		<button data-event-click="load_file">Load</button>
-		<button data-event-click="add_tone">Tone</button>
-		<button data-event-click="add_midi">MIDI</button>
+		<label class="tempo-label">MIDI In</label>
+		<select id="midi-device" class="midi-select" data-event-change="midi_device_changed"></select>
 		<button data-event-click="save_project">Save</button>
 		<button data-event-click="open_project">Open</button>
 		<span class="muted">undo {{undo_depth}} / redo {{redo_depth}}</span>

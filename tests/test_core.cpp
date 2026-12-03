@@ -16,9 +16,11 @@
 #include "core/commands/AddMidiNoteCommand.h"
 #include "core/commands/AddTrackCommand.h"
 #include "core/commands/CompoundCommand.h"
+#include "core/commands/DuplicateTrackCommand.h"
 #include "core/commands/MoveClipCommand.h"
 #include "core/commands/RemoveClipCommand.h"
 #include "core/commands/RemoveMidiNoteCommand.h"
+#include "core/commands/RemoveTrackCommand.h"
 #include "core/commands/SetInstrumentCommand.h"
 #include "core/commands/SetParamCommand.h"
 #include "core/commands/SetTempoCommand.h"
@@ -94,6 +96,52 @@ TEST_CASE("a new project starts with one track") {
     Project project;
     REQUIRE(project.tracks().size() == 1);
     CHECK(project.tracks().front().id != 0);
+}
+
+TEST_CASE("every project has a master bus") {
+    Project project;
+    const Track& master = project.master();
+    CHECK(master.id == kMasterTrackId);
+    CHECK(master.name == "Master");
+    CHECK(master.volumeParam != kInvalidParamId);
+
+    // Reachable through findTrack, but never part of the normal track list.
+    CHECK(project.findTrack(kMasterTrackId) == &project.master());
+
+    // The master bus has no clips.
+    Clip clip;
+    clip.name = "Audio";
+    CHECK_FALSE(project.addClip(kMasterTrackId, clip));
+    CHECK(master.clips.empty());
+}
+
+TEST_CASE("master inserts are stored like a track's") {
+    Project project;
+    PluginSlot slot;
+    slot.id = project.allocId();
+    slot.name = "Reverb";
+
+    CHECK(project.addPlugin(kMasterTrackId, slot));
+    REQUIRE(project.master().inserts.size() == 1);
+    CHECK(project.master().inserts.front().id == slot.id);
+    CHECK(project.movePlugin(kMasterTrackId, slot.id, 0));
+    CHECK(project.removePlugin(kMasterTrackId, slot.id));
+    CHECK(project.master().inserts.empty());
+}
+
+TEST_CASE("clearing a project resets the master bus") {
+    Project project;
+    PluginSlot slot;
+    slot.id = project.allocId();
+    slot.name = "Delay";
+    project.addPlugin(kMasterTrackId, slot);
+    REQUIRE(project.master().inserts.size() == 1);
+
+    project.clear();
+    CHECK(project.master().inserts.empty());
+    CHECK(project.master().id == kMasterTrackId);
+    CHECK(project.master().volumeParam != kInvalidParamId);
+    CHECK(project.params().value(project.master().volumeParam) == doctest::Approx(1.0f));
 }
 
 TEST_CASE("adding a clip is undoable and keeps its id across redo") {
@@ -388,6 +436,67 @@ TEST_CASE("adding a track creates a volume param and is undoable") {
     undo.redo();
     REQUIRE(project.tracks().size() == 2);
     CHECK(project.findTrack(id) != nullptr);
+}
+
+TEST_CASE("removing a track is undoable and restores its position") {
+    Project project;
+    UndoStack undo(project);
+
+    const TrackId track2 = project.allocId();
+    undo.perform(std::make_unique<AddTrackCommand>(track2, "Track 2"));
+    REQUIRE(project.tracks().size() == 2);
+
+    Clip clip;
+    clip.startBeats = 2.0;
+    undo.perform(std::make_unique<AddClipCommand>(track2, clip));
+    const ClipId clipId = project.findTrack(track2)->clips.front().id;
+
+    undo.perform(std::make_unique<RemoveTrackCommand>(track2));
+    REQUIRE(project.tracks().size() == 1);
+    CHECK(project.findTrack(track2) == nullptr);
+
+    undo.undo();
+    REQUIRE(project.tracks().size() == 2);
+    CHECK(project.tracks()[1].id == track2); // restored at its original index
+    REQUIRE(project.findClip(track2, clipId) != nullptr);
+
+    undo.redo();
+    CHECK(project.findTrack(track2) == nullptr);
+}
+
+TEST_CASE("duplicating a track copies clips with fresh ids and is undoable") {
+    Project project;
+    UndoStack undo(project);
+    const TrackId source = project.tracks().front().id;
+
+    Clip clip;
+    clip.startBeats = 1.0;
+    undo.perform(std::make_unique<AddClipCommand>(source, clip));
+    const ClipId sourceClip = project.findTrack(source)->clips.front().id;
+
+    Track copy = *project.findTrack(source);
+    copy.id = project.allocId();
+    copy.name = "Track 1 copy";
+    for (Clip& copiedClip : copy.clips) copiedClip.id = project.allocId();
+
+    undo.perform(std::make_unique<DuplicateTrackCommand>(copy, 1, 0.5f));
+    REQUIRE(project.tracks().size() == 2);
+    CHECK(project.tracks()[1].id == copy.id);
+
+    const Track* duplicated = project.findTrack(copy.id);
+    REQUIRE(duplicated != nullptr);
+    REQUIRE(duplicated->clips.size() == 1);
+    CHECK(duplicated->clips.front().id != sourceClip);
+    CHECK(duplicated->clips.front().startBeats == doctest::Approx(1.0));
+    CHECK(duplicated->volumeParam != project.findTrack(source)->volumeParam);
+    CHECK(project.params().value(duplicated->volumeParam) == doctest::Approx(0.5f));
+
+    undo.undo();
+    CHECK(project.findTrack(copy.id) == nullptr);
+
+    undo.redo();
+    REQUIRE(project.findTrack(copy.id) != nullptr);
+    CHECK(project.findTrack(copy.id)->clips.size() == 1);
 }
 
 TEST_CASE("moving a clip to another track is undoable") {

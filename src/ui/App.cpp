@@ -15,6 +15,7 @@
 #include "core/commands/MovePluginCommand.h"
 
 #include <RmlUi/Core.h>
+#include <RmlUi/Core/ElementUtilities.h>
 
 #include <GLFW/glfw3.h>
 
@@ -24,11 +25,13 @@
 #include "core/commands/AddPluginCommand.h"
 #include "core/commands/AddTrackCommand.h"
 #include "core/commands/CompoundCommand.h"
+#include "core/commands/DuplicateTrackCommand.h"
 #include "core/commands/MoveClipCommand.h"
 #include "core/commands/MoveMidiNoteCommand.h"
 #include "core/commands/RemoveClipCommand.h"
 #include "core/commands/RemoveMidiNoteCommand.h"
 #include "core/commands/RemovePluginCommand.h"
+#include "core/commands/RemoveTrackCommand.h"
 #include "core/commands/SetInstrumentCommand.h"
 #include "core/commands/SetParamCommand.h"
 #include "core/commands/SetTempoCommand.h"
@@ -73,6 +76,17 @@ std::string pct(double value) {
     char buffer[32];
     std::snprintf(buffer, sizeof(buffer), "%.3f%%", value);
     return buffer;
+}
+
+// Sizes a text control to just fit `sample` (the widest content it will hold),
+// plus a little padding. Returns false while the element's font is not resolved
+// yet, so the caller can retry on a later frame.
+bool fitToText(Rml::Element* element, const Rml::String& sample, int padding_px) {
+    if (!element) return false;
+    const int text_width = Rml::ElementUtilities::GetStringWidth(element, sample);
+    if (text_width <= 0) return false;
+    element->SetProperty("width", px(static_cast<double>(text_width + padding_px)));
+    return true;
 }
 
 Rml::String formatBeats(double beats) {
@@ -189,7 +203,6 @@ bool App::init() {
 
     constructor.Bind("play_label", &model_.play_label);
     constructor.Bind("position_text", &model_.position_text);
-    constructor.Bind("file_path", &model_.file_path);
     constructor.Bind("sample_rate", &model_.sample_rate);
     constructor.Bind("undo_depth", &model_.undo_depth);
     constructor.Bind("redo_depth", &model_.redo_depth);
@@ -202,28 +215,10 @@ bool App::init() {
             t.playing.store(!t.playing.load());
         });
     constructor.BindEventCallback(
-        "load_file", [this](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
-            const std::string path = model_.file_path;
-            if (!engine_.loadFileAsset(path)) return;
-            const double seconds = engine_.assetDurationSeconds(path);
-            const double tempo =
-                project_.tempoAt(project_.transport().positionBeats.load());
-            const double lengthBeats = std::max(1.0, seconds * tempo / 60.0);
-            std::string name = path;
-            const size_t slash = path.find_last_of("/\\");
-            if (slash != std::string::npos) name = path.substr(slash + 1);
-            addAudioClip(path, name, lengthBeats);
-        });
-    constructor.BindEventCallback(
-        "add_tone", [this](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
-            const std::string key = engine_.createToneAsset(2.0, 440.0);
-            const double tempo =
-                project_.tempoAt(project_.transport().positionBeats.load());
-            addAudioClip(key, "Tone", 2.0 * tempo / 60.0);
-        });
-    constructor.BindEventCallback(
-        "add_midi", [this](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
-            addMidiClip();
+        "midi_device_changed",
+        [this](Rml::DataModelHandle, Rml::Event& event, const Rml::VariantList&) {
+            const Rml::String id = event.GetParameter<Rml::String>("value", "");
+            engine_.selectMidiDevice(id);
         });
     constructor.BindEventCallback(
         "close_piano_roll", [this](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
@@ -327,6 +322,8 @@ bool App::init() {
         rmlui_dynamic_cast<Rml::ElementFormControlSelect*>(document_->GetElementById("ts-den"));
     tempoInput_ =
         rmlui_dynamic_cast<Rml::ElementFormControl*>(document_->GetElementById("tempo-input"));
+    midiSelect_ =
+        rmlui_dynamic_cast<Rml::ElementFormControlSelect*>(document_->GetElementById("midi-device"));
     slotWindow_ = document_->GetElementById("slot-window");
     swTitle_ = document_->GetElementById("sw-title");
     swChain_ = document_->GetElementById("sw-chain");
@@ -359,6 +356,7 @@ bool App::init() {
     document_->Show();
 
     scanPlugins();
+    refreshMidiDevices();
 
     lastPlaying_ = project_.transport().playing.load();
     return true;
@@ -372,7 +370,7 @@ void App::shutdown() {
     slotWindow_ = swTitle_ = swChain_ = swList_ = nullptr;
     keyboardWindow_ = keyboardKeys_ = nullptr;
     selectedHeader_ = nullptr;
-    dragElement_ = dragLane_ = highlightedLane_ = faderFill_ = nullptr;
+    dragElement_ = dragLane_ = highlightedLane_ = masterLane_ = faderFill_ = nullptr;
     laneElements_.clear();
     faderRefs_.clear();
     if (rmlReady_) {
@@ -419,6 +417,16 @@ int App::run() {
 
 void App::frame() {
     syncModel();
+
+    // Size the numeric controls to their widest content once the fonts are
+    // resolved (two-digit time signature, three-digit tempo).
+    if (!controlsSized_) {
+        const bool num = fitToText(tsNumSelect_, "16", 8);
+        const bool den = fitToText(tsDenSelect_, "16", 8);
+        const bool tempo = fitToText(tempoInput_, "999", 12);
+        controlsSized_ = num && den && tempo;
+    }
+
     if (project_.revision() != lastRevision_) {
         engine_.rebuildPlan(project_);
         buildRulerTicks();
@@ -434,6 +442,12 @@ void App::frame() {
     pollMidiInput();
     engine_.pollPluginEditors();
     updateTimelineExtent();
+
+    // Periodically rescan so hotplugged MIDI devices show up in the picker.
+    if (++midiDeviceScanFrame_ >= 60) {
+        midiDeviceScanFrame_ = 0;
+        refreshMidiDevices();
+    }
 
     const double viewport = rulerClip_ ? rulerClip_->GetClientWidth() : 0.0;
     if (std::fabs(viewport - lastViewportWidth_) > 0.5) {
@@ -486,6 +500,29 @@ void App::syncModel() {
     syncTempoControl();
 }
 
+void App::refreshMidiDevices() {
+    if (!midiSelect_) return;
+
+    std::vector<MidiDeviceInfo> devices = engine_.listMidiDevices();
+    if (devices == midiDevices_ && midiSelect_->GetNumOptions() > 0) return;
+    midiDevices_ = std::move(devices);
+
+    midiSelect_->RemoveAll();
+    for (const MidiDeviceInfo& device : midiDevices_) {
+        midiSelect_->Add(device.name, device.id);
+    }
+
+    const std::string current = engine_.midiDeviceId();
+    const bool available = std::any_of(
+        midiDevices_.begin(), midiDevices_.end(),
+        [&current](const MidiDeviceInfo& device) { return device.id == current; });
+
+    std::string selected = current;
+    if (!available) selected = midiDevices_.empty() ? std::string() : midiDevices_.front().id;
+    if (selected != current) engine_.selectMidiDevice(selected);
+    if (!selected.empty()) midiSelect_->SetValue(selected);
+}
+
 void App::syncTimeSignatureControls() {
     if (!tsNumSelect_ || !tsDenSelect_) return;
     const TimeSignature ts =
@@ -494,6 +531,7 @@ void App::syncTimeSignatureControls() {
     const std::string denominator = std::to_string(ts.denominator);
     if (tsNumSelect_->GetValue() != numerator) tsNumSelect_->SetValue(numerator);
     if (tsDenSelect_->GetValue() != denominator) tsDenSelect_->SetValue(denominator);
+
 }
 
 void App::applyTimeSignatureFromUi() {
@@ -628,6 +666,10 @@ void App::buildRulerTicks() {
 }
 
 void App::rebuildTimeline() {
+    // Rebuilding drops the children and with them the scroll offset; keep the
+    // vertical position stable across edits.
+    const float scrollTop = rows_ ? rows_->GetScrollTop() : 0.0f;
+
     rows_->SetInnerRML("");
     laneElements_.clear();
     laneViewports_.clear();
@@ -635,100 +677,41 @@ void App::rebuildTimeline() {
     recordingActiveElements_.clear();
     faderRefs_.clear();
     highlightedLane_ = nullptr;
+    masterLane_ = nullptr;
     selectedHeader_ = nullptr;
     dragElement_ = nullptr;
     dragLane_ = nullptr;
 
+    {
+        const Track& master = project_.master();
+        Rml::ElementPtr header = buildTrackHeader(master, true);
+
+        Rml::ElementPtr row = document_->CreateElement("div");
+        row->SetClass("track-row", true);
+        row->SetClass("master", true);
+        row->AppendChild(std::move(header));
+
+        Rml::ElementPtr lane = document_->CreateElement("div");
+        lane->SetClass("lane", true);
+        lane->SetClass("master", true);
+        Rml::Element* laneViewportRaw = lane.get();
+
+        Rml::ElementPtr laneContent = document_->CreateElement("div");
+        laneContent->SetClass("lane-content", true);
+        if (timelineContentWidth_ > 0.0) {
+            laneContent->SetProperty("width", px(timelineContentWidth_));
+        }
+        lane->AppendChild(std::move(laneContent));
+        row->AppendChild(std::move(lane));
+        rows_->AppendChild(std::move(row));
+        // Deliberately not in laneElements_: those map 1:1 to project tracks for
+        // clip dragging. The master lane only needs to scroll in lockstep.
+        laneViewports_.push_back(laneViewportRaw);
+        masterLane_ = laneViewportRaw;
+    }
+
     for (const Track& track : project_.tracks()) {
-        Rml::ElementPtr header = document_->CreateElement("div");
-        header->SetClass("track-header", true);
-        header->SetId(makeTrackId(track.id));
-        if (track.id == selectedTrack_) {
-            header->SetClass("selected", true);
-            selectedHeader_ = header.get();
-        }
-        header->AddEventListener("mousedown", this);
-
-        Rml::ElementPtr top = document_->CreateElement("div");
-        top->SetClass("track-top", true);
-
-        Rml::ElementPtr record = document_->CreateElement("span");
-        record->SetClass("rec-btn", true);
-        record->SetId("record:" + std::to_string(track.id));
-        if (recording_ && recordingTrack_ == track.id) record->SetClass("active", true);
-        record->SetInnerRML("REC");
-        record->AddEventListener("mousedown", this);
-        top->AppendChild(std::move(record));
-
-        Rml::ElementPtr name = document_->CreateElement("span");
-        name->SetClass("track-name", true);
-        name->SetInnerRML(track.name);
-        top->AppendChild(std::move(name));
-
-        Rml::ElementPtr value = document_->CreateElement("span");
-        value->SetClass("vol-value", true);
-        value->SetInnerRML("100%");
-        Rml::Element* valueRaw = value.get();
-        top->AppendChild(std::move(value));
-
-        header->AppendChild(std::move(top));
-
-        Rml::ElementPtr fader = document_->CreateElement("div");
-        fader->SetClass("fader", true);
-        fader->SetId(makeFaderId(track.id));
-        Rml::ElementPtr fill = document_->CreateElement("div");
-        fill->SetClass("fader-fill", true);
-        Rml::Element* fillRaw = fill.get();
-        fader->AppendChild(std::move(fill));
-        fader->AddEventListener("mousedown", this);
-        header->AppendChild(std::move(fader));
-
-        faderRefs_.push_back(FaderRef{track.id, fillRaw, valueRaw});
-
-        Rml::ElementPtr source = document_->CreateElement("div");
-        source->SetClass("slot-row", true);
-        source->SetClass("source-row", true);
-        source->SetId("source:" + std::to_string(track.id));
-        const std::string sourceLabel =
-            track.instrument ? ("<span class=\"slot-tag\">INST</span> " + track.instrument->name)
-                             : "<span class=\"slot-tag\">SRC</span> Audio (clips)";
-        source->SetInnerRML(sourceLabel);
-        source->AddEventListener("mousedown", this);
-        if (track.instrument) {
-            Rml::ElementPtr open = document_->CreateElement("span");
-            open->SetClass("slot-open", true);
-            open->SetId("editinst:" + std::to_string(track.id));
-            open->SetInnerRML("open");
-            open->AddEventListener("mousedown", this);
-            source->AppendChild(std::move(open));
-        }
-        header->AppendChild(std::move(source));
-
-        for (const PluginSlot& slot : track.inserts) {
-            Rml::ElementPtr insert = document_->CreateElement("div");
-            insert->SetClass("slot-row", true);
-            insert->SetClass("insert-row", true);
-            insert->SetId(makeInsertId(track.id, slot.id));
-            insert->SetInnerRML("<span class=\"slot-tag\">FX</span> " + slot.name);
-            insert->AddEventListener("mousedown", this);
-
-            Rml::ElementPtr open = document_->CreateElement("span");
-            open->SetClass("slot-open", true);
-            open->SetId("editplugin:" + std::to_string(track.id) + ":" + std::to_string(slot.id));
-            open->SetInnerRML("open");
-            open->AddEventListener("mousedown", this);
-            insert->AppendChild(std::move(open));
-
-            header->AppendChild(std::move(insert));
-        }
-
-        Rml::ElementPtr add = document_->CreateElement("div");
-        add->SetClass("slot-row", true);
-        add->SetClass("add-plugin-row", true);
-        add->SetId("addplugin:" + std::to_string(track.id));
-        add->SetInnerRML("+ Add plugin");
-        add->AddEventListener("mousedown", this);
-        header->AppendChild(std::move(add));
+        Rml::ElementPtr header = buildTrackHeader(track, false);
 
         Rml::ElementPtr row = document_->CreateElement("div");
         row->SetClass("track-row", true);
@@ -807,8 +790,108 @@ void App::rebuildTimeline() {
     if (recording_) ensureRecordingPreview();
     applyTimelineScroll();
     refreshTimelineWidth();
+    if (rows_) rows_->SetScrollTop(scrollTop);
 
     lastRevision_ = project_.revision();
+}
+
+Rml::ElementPtr App::buildTrackHeader(const Track& track, bool is_master) {
+    Rml::ElementPtr header = document_->CreateElement("div");
+    header->SetClass("track-header", true);
+    if (is_master) header->SetClass("master", true);
+    header->SetId(makeTrackId(track.id));
+    if (track.id == selectedTrack_) {
+        header->SetClass("selected", true);
+        selectedHeader_ = header.get();
+    }
+    header->AddEventListener("mousedown", this);
+
+    Rml::ElementPtr top = document_->CreateElement("div");
+    top->SetClass("track-top", true);
+
+    if (!is_master) {
+        Rml::ElementPtr record = document_->CreateElement("span");
+        record->SetClass("rec-btn", true);
+        record->SetId("record:" + std::to_string(track.id));
+        if (recording_ && recordingTrack_ == track.id) record->SetClass("active", true);
+        record->SetInnerRML("REC");
+        record->AddEventListener("mousedown", this);
+        top->AppendChild(std::move(record));
+    }
+
+    Rml::ElementPtr name = document_->CreateElement("span");
+    name->SetClass("track-name", true);
+    name->SetInnerRML(track.name);
+    top->AppendChild(std::move(name));
+
+    Rml::ElementPtr value = document_->CreateElement("span");
+    value->SetClass("vol-value", true);
+    value->SetInnerRML("100%");
+    Rml::Element* valueRaw = value.get();
+    top->AppendChild(std::move(value));
+
+    header->AppendChild(std::move(top));
+
+    Rml::ElementPtr fader = document_->CreateElement("div");
+    fader->SetClass("fader", true);
+    fader->SetId(makeFaderId(track.id));
+    Rml::ElementPtr fill = document_->CreateElement("div");
+    fill->SetClass("fader-fill", true);
+    Rml::Element* fillRaw = fill.get();
+    fader->AppendChild(std::move(fill));
+    fader->AddEventListener("mousedown", this);
+    header->AppendChild(std::move(fader));
+
+    faderRefs_.push_back(FaderRef{track.id, fillRaw, valueRaw});
+
+    if (!is_master) {
+        Rml::ElementPtr source = document_->CreateElement("div");
+        source->SetClass("slot-row", true);
+        source->SetClass("source-row", true);
+        source->SetId("source:" + std::to_string(track.id));
+        const std::string sourceLabel =
+            track.instrument ? ("<span class=\"slot-tag\">INST</span> " + track.instrument->name)
+                             : "<span class=\"slot-tag\">SRC</span> Audio (clips)";
+        source->SetInnerRML(sourceLabel);
+        source->AddEventListener("mousedown", this);
+        if (track.instrument) {
+            Rml::ElementPtr open = document_->CreateElement("span");
+            open->SetClass("slot-open", true);
+            open->SetId("editinst:" + std::to_string(track.id));
+            open->SetInnerRML("open");
+            open->AddEventListener("mousedown", this);
+            source->AppendChild(std::move(open));
+        }
+        header->AppendChild(std::move(source));
+    }
+
+    for (const PluginSlot& slot : track.inserts) {
+        Rml::ElementPtr insert = document_->CreateElement("div");
+        insert->SetClass("slot-row", true);
+        insert->SetClass("insert-row", true);
+        insert->SetId(makeInsertId(track.id, slot.id));
+        insert->SetInnerRML("<span class=\"slot-tag\">FX</span> " + slot.name);
+        insert->AddEventListener("mousedown", this);
+
+        Rml::ElementPtr open = document_->CreateElement("span");
+        open->SetClass("slot-open", true);
+        open->SetId("editplugin:" + std::to_string(track.id) + ":" + std::to_string(slot.id));
+        open->SetInnerRML("open");
+        open->AddEventListener("mousedown", this);
+        insert->AppendChild(std::move(open));
+
+        header->AppendChild(std::move(insert));
+    }
+
+    Rml::ElementPtr add = document_->CreateElement("div");
+    add->SetClass("slot-row", true);
+    add->SetClass("add-plugin-row", true);
+    add->SetId("addplugin:" + std::to_string(track.id));
+    add->SetInnerRML("+ Add plugin");
+    add->AddEventListener("mousedown", this);
+    header->AppendChild(std::move(add));
+
+    return header;
 }
 
 void App::updatePlayhead() {
@@ -1047,9 +1130,16 @@ void App::updateDrag(float mouse_x, float mouse_y, bool snapSeek) {
         }
     }
 
+    bool overMaster = false;
+    if (masterLane_) {
+        const float masterTop = masterLane_->GetAbsoluteTop();
+        overMaster = mouse_y >= masterTop &&
+                     mouse_y < masterTop + masterLane_->GetClientHeight();
+    }
+
     if (target >= 0 && target < static_cast<int>(project_.tracks().size())) {
         dragTargetTrack_ = project_.tracks()[target].id;
-    } else if (!laneElements_.empty()) {
+    } else if (!laneElements_.empty() && !overMaster) {
         const float lastBottom =
             laneElements_.back()->GetAbsoluteTop() + laneElements_.back()->GetClientHeight();
         if (mouse_y >= lastBottom) {
@@ -1114,11 +1204,66 @@ void App::addTrack() {
     undo_.perform(std::make_unique<AddTrackCommand>(id, name));
 }
 
+void App::duplicateTrack(TrackId track_id) {
+    const Track* source = project_.findTrack(track_id);
+    if (!source || track_id == kMasterTrackId) return;
+
+    Track copy = *source;
+    copy.id = project_.allocId();
+    copy.name = source->name + " copy";
+
+    for (Clip& clip : copy.clips) {
+        clip.id = project_.allocId();
+        for (MidiNote& note : clip.notes) note.id = project_.allocId();
+    }
+    if (copy.instrument) copy.instrument->id = project_.allocId();
+    for (PluginSlot& slot : copy.inserts) slot.id = project_.allocId();
+
+    const float volume = project_.params().value(source->volumeParam);
+
+    std::size_t index = project_.tracks().size();
+    const std::vector<Track>& tracks = project_.tracks();
+    for (std::size_t i = 0; i < tracks.size(); ++i) {
+        if (tracks[i].id == track_id) {
+            index = i + 1;
+            break;
+        }
+    }
+
+    auto command = std::make_unique<DuplicateTrackCommand>(std::move(copy), index, volume);
+    DuplicateTrackCommand* raw = command.get();
+    undo_.perform(std::move(command));
+
+    selectedTrack_ = raw->trackId();
+    selectedClip_ = 0;
+}
+
+void App::removeTrack(TrackId track_id) {
+    if (track_id == 0 || track_id == kMasterTrackId) return;
+    if (!project_.findTrack(track_id)) return;
+
+    if (recording_ && recordingTrack_ == track_id) stopRecording();
+    if (pianoTrack_ == track_id) closePianoRoll();
+
+    undo_.perform(std::make_unique<RemoveTrackCommand>(track_id));
+
+    if (selectedTrack_ == track_id) {
+        selectedTrack_ = 0;
+        selectedClip_ = 0;
+        if (!project_.tracks().empty()) {
+            selectTrack(project_.tracks().front().id);
+        } else if (selectedHeader_) {
+            selectedHeader_->SetClass("selected", false);
+            selectedHeader_ = nullptr;
+        }
+    }
+}
+
 void App::addAudioClip(const std::string& source, const std::string& name, double lengthBeats) {
     if (project_.tracks().empty()) return;
 
     TrackId trackId = selectedTrack_;
-    if (!project_.findTrack(trackId)) {
+    if (trackId == kMasterTrackId || !project_.findTrack(trackId)) {
         trackId = project_.tracks().front().id;
     }
 
@@ -1151,7 +1296,7 @@ void App::addMidiClip() {
     if (project_.tracks().empty()) return;
 
     TrackId trackId = selectedTrack_;
-    if (!project_.findTrack(trackId)) {
+    if (trackId == kMasterTrackId || !project_.findTrack(trackId)) {
         trackId = project_.tracks().front().id;
     }
 
@@ -1888,6 +2033,7 @@ void App::toggleRecord(TrackId track_id) {
 }
 
 void App::startRecording(TrackId track_id) {
+    if (track_id == kMasterTrackId) return; // the master bus records nothing
     if (!project_.findTrack(track_id)) return;
 
     recording_ = true;
@@ -2279,7 +2425,23 @@ void App::ProcessEvent(Rml::Event& event) {
         const float dy = event.GetParameter<float>("wheel_delta_y", 0.0f);
         const float delta = dx != 0.0f ? dx : dy;
         if (current == timeline_) {
-            scrollTimelineBy(-static_cast<double>(delta) * 64.0 * uiScale_);
+            // The backend's cached modifier state goes stale after a key release,
+            // so query the live key state instead.
+            bool shift = false;
+            if (GLFWwindow* window = glfwGetCurrentContext()) {
+                shift = glfwGetKey(window, GLFW_KEY_LEFT_SHIFT) == GLFW_PRESS ||
+                        glfwGetKey(window, GLFW_KEY_RIGHT_SHIFT) == GLFW_PRESS;
+            }
+            if (shift && rows_) {
+                // Shift+wheel scrolls the track list vertically.
+                const float step = delta * 64.0f * static_cast<float>(uiScale_);
+                const float maxTop =
+                    std::max(0.0f, rows_->GetScrollHeight() - rows_->GetClientHeight());
+                rows_->SetScrollTop(
+                    std::clamp(rows_->GetScrollTop() + step, 0.0f, maxTop));
+            } else {
+                scrollTimelineBy(static_cast<double>(delta) * 64.0 * uiScale_);
+            }
             event.StopPropagation();
         } else if (prScroll_) {
             const float target = prScroll_->GetScrollLeft() - delta * 64.0f;
@@ -2326,6 +2488,28 @@ void App::ProcessEvent(Rml::Event& event) {
         const int button = event.GetParameter<int>("button", 0);
         if (button == 1) {
             hideContextMenu();
+
+            Rml::Element* target = event.GetTargetElement();
+            TrackId headerTrack = 0;
+            for (Rml::Element* e = target; e; e = e->GetParentNode()) {
+                const Rml::String& eid = e->GetId();
+                if (eid.rfind("track:", 0) == 0) {
+                    try {
+                        headerTrack = std::stoull(eid.substr(6));
+                    } catch (...) {
+                    }
+                    break;
+                }
+            }
+            if (headerTrack != 0 && headerTrack != kMasterTrackId) {
+                contextTrack_ = headerTrack;
+                selectTrack(headerTrack);
+                showContextMenu(mouse_x, mouse_y, {{"ctx:duplicatetrack", "Duplicate track"},
+                                                   {"ctx:removetrack", "Delete track"}});
+                event.StopPropagation();
+                return;
+            }
+
             if (id.rfind("clip:", 0) == 0) {
                 TrackId trackId = 0;
                 ClipId clipId = 0;
@@ -2498,6 +2682,18 @@ void App::ProcessEvent(Rml::Event& event) {
         }
         if (id == "ctx:removenote") {
             deleteSelectedNotes();
+            hideContextMenu();
+            event.StopPropagation();
+            return;
+        }
+        if (id == "ctx:duplicatetrack") {
+            duplicateTrack(contextTrack_);
+            hideContextMenu();
+            event.StopPropagation();
+            return;
+        }
+        if (id == "ctx:removetrack") {
+            removeTrack(contextTrack_);
             hideContextMenu();
             event.StopPropagation();
             return;

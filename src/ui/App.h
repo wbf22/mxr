@@ -14,6 +14,7 @@
 #include "core/Param.h"
 #include "core/Project.h"
 #include "core/UndoStack.h"
+#include "engine/MidiInput.h"
 #include "engine/PluginHost.h"
 
 namespace mxr {
@@ -23,7 +24,6 @@ class Engine;
 struct UiModel {
     Rml::String play_label = "Play";
     Rml::String position_text = "0.00";
-    Rml::String file_path;
     int sample_rate = 48000;
     int undo_depth = 0;
     int redo_depth = 0;
@@ -71,9 +71,11 @@ private:
     void frame();
     void syncModel();
     void syncTrackHeaders();
+    void refreshMidiDevices();
 
     void buildRulerTicks();
     void rebuildTimeline();
+    Rml::ElementPtr buildTrackHeader(const Track& track, bool is_master);
     void updatePlayhead();
 
     void applyTimelineScroll();
@@ -102,6 +104,8 @@ private:
     void endDrag();
 
     void addTrack();
+    void duplicateTrack(TrackId track_id);
+    void removeTrack(TrackId track_id);
     void addAudioClip(const std::string& source, const std::string& name, double length_beats);
     void addMidiClip();
     void removeSelectedClip();
@@ -238,6 +242,7 @@ private:
     std::uint64_t lastRevision_ = 0;
     TrackId selectedTrack_ = 0;
     ClipId selectedClip_ = 0;
+    TrackId contextTrack_ = 0;
     std::vector<PluginInfo> scannedPlugins_;
 
     SlotMode slotMode_ = SlotMode::None;
@@ -259,6 +264,10 @@ private:
     Rml::ElementFormControlSelect* tsNumSelect_ = nullptr;
     Rml::ElementFormControlSelect* tsDenSelect_ = nullptr;
     Rml::ElementFormControl* tempoInput_ = nullptr;
+    bool controlsSized_ = false;
+    Rml::ElementFormControlSelect* midiSelect_ = nullptr;
+    std::vector<MidiDeviceInfo> midiDevices_;
+    std::uint64_t midiDeviceScanFrame_ = 0;
 
     Rml::Element* contextMenu_ = nullptr;
     Rml::Element* keyboardWindow_ = nullptr;
@@ -271,6 +280,7 @@ private:
     std::vector<Rml::Element*> laneElements_;
     std::vector<FaderRef> faderRefs_;
     Rml::Element* highlightedLane_ = nullptr;
+    Rml::Element* masterLane_ = nullptr;
 
     DragMode dragMode_ = DragMode::None;
 
