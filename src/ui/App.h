@@ -21,6 +21,7 @@
 namespace mxr {
 
 class Engine;
+struct AudioClipData;
 
 struct UiModel {
     Rml::String play_label = "Play";
@@ -139,6 +140,7 @@ private:
     void toggleKeyboard();
     void appendWaveform(Rml::Element* clip_element, const Clip& clip);
     const std::vector<float>& peaksForSource(const std::string& source);
+    std::vector<float> computeWaveformPeaks(const AudioClipData& data, std::size_t max_bars);
     Rml::Element* appendRecordingNote(int pitch, double start_beat, double length_beats);
 
     void openExportDialog();
@@ -271,6 +273,9 @@ private:
     std::map<int, std::pair<double, float>> activeNotes_;
     std::map<int, Rml::Element*> recordingActiveElements_;
     Rml::Element* recordingClipElement_ = nullptr;
+    std::vector<Rml::Element*> recordingWaveElements_;
+    std::vector<float> recordingWaveDisplay_;
+    float recordingWaveScale_ = 0.0f;
 
     Rml::ElementFormControlSelect* tsNumSelect_ = nullptr;
     Rml::ElementFormControlSelect* tsDenSelect_ = nullptr;

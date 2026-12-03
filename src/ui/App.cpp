@@ -786,6 +786,9 @@ void App::rebuildTimeline() {
     laneViewports_.clear();
     recordingClipElement_ = nullptr;
     recordingActiveElements_.clear();
+    recordingWaveElements_.clear();
+    recordingWaveDisplay_.clear();
+    recordingWaveScale_ = 0.0f;
     faderRefs_.clear();
     highlightedLane_ = nullptr;
     masterLane_ = nullptr;
@@ -2267,6 +2270,9 @@ void App::startRecording(TrackId track_id) {
     }
 
     recordingActiveElements_.clear();
+    recordingWaveElements_.clear();
+    recordingWaveDisplay_.clear();
+    recordingWaveScale_ = 0.0f;
     ensureRecordingPreview();
 }
 
@@ -2335,6 +2341,9 @@ void App::stopRecording() {
         recordingAudio_ = false;
         recordingTrack_ = 0;
         recordingClipElement_ = nullptr;
+        recordingWaveElements_.clear();
+        recordingWaveDisplay_.clear();
+        recordingWaveScale_ = 0.0f;
         return;
     }
 
@@ -2383,6 +2392,9 @@ void App::stopRecording() {
     recordingNotes_.clear();
     recordingActiveElements_.clear();
     recordingClipElement_ = nullptr;
+    recordingWaveElements_.clear();
+    recordingWaveDisplay_.clear();
+    recordingWaveScale_ = 0.0f;
 }
 
 void App::pollMidiInput() {
@@ -2533,6 +2545,37 @@ void App::appendWaveform(Rml::Element* clip_element, const Clip& clip) {
     }
 }
 
+std::vector<float> App::computeWaveformPeaks(const AudioClipData& data, std::size_t max_bars) {
+    const std::size_t frames = data.frameCount();
+    const int channels = std::max(1, data.channels);
+    const std::size_t window = Engine::kWaveformWindow;
+
+    // Same fixed-window envelope the live recording preview uses.
+    std::vector<float> base;
+    for (std::size_t start = 0; start < frames; start += window) {
+        const std::size_t end = std::min(frames, start + window);
+        float peak = 0.0f;
+        for (std::size_t frame = start; frame < end; ++frame) {
+            peak = std::max(peak, std::fabs(data.samples[frame * channels]));
+        }
+        base.push_back(peak);
+    }
+    if (base.empty()) return {};
+
+    const std::size_t group = std::max<std::size_t>(1, (base.size() + max_bars - 1) / max_bars);
+    std::vector<float> peaks((base.size() + group - 1) / group, 0.0f);
+    for (std::size_t i = 0; i < base.size(); ++i) {
+        peaks[i / group] = std::max(peaks[i / group], base[i]);
+    }
+
+    float globalMax = 0.0f;
+    for (float value : peaks) globalMax = std::max(globalMax, value);
+    if (globalMax > 1e-6f) {
+        for (float& value : peaks) value /= globalMax;
+    }
+    return peaks;
+}
+
 const std::vector<float>& App::peaksForSource(const std::string& source) {
     const auto existing = peakCache_.find(source);
     if (existing != peakCache_.end()) return existing->second;
@@ -2540,26 +2583,7 @@ const std::vector<float>& App::peaksForSource(const std::string& source) {
     std::vector<float> peaks;
     const std::shared_ptr<const AudioClipData> data = engine_.asset(source);
     if (data && data->frameCount() > 0) {
-        constexpr int kBars = 80;
-        const std::size_t frames = data->frameCount();
-        const int channels = std::max(1, data->channels);
-        peaks.assign(kBars, 0.0f);
-
-        for (int bar = 0; bar < kBars; ++bar) {
-            const std::size_t start = frames * bar / kBars;
-            const std::size_t end = std::max(start + 1, frames * (bar + 1) / kBars);
-            float peak = 0.0f;
-            for (std::size_t frame = start; frame < end && frame < frames; ++frame) {
-                peak = std::max(peak, std::fabs(data->samples[frame * channels]));
-            }
-            peaks[bar] = peak;
-        }
-
-        float globalMax = 0.0f;
-        for (float value : peaks) globalMax = std::max(globalMax, value);
-        if (globalMax > 1e-6f) {
-            for (float& value : peaks) value /= globalMax;
-        }
+        peaks = computeWaveformPeaks(*data, 800);
     }
 
     return peakCache_.emplace(source, std::move(peaks)).first->second;
@@ -2573,6 +2597,58 @@ void App::updateRecordingPreview() {
     recordingClipElement_->SetProperty("left", px(beatToX(recordingStartBeat_)));
     recordingClipElement_->SetProperty(
         "width", px(beatToX(recordingStartBeat_ + length) - beatToX(recordingStartBeat_)));
+
+    if (recordingAudio_) {
+        const std::vector<float>& peaks = engine_.recordingPeaks();
+        if (!peaks.empty()) {
+            // Group (max-pool) buckets only to bound the element count; bar
+            // positions otherwise stay fixed in time as the take grows.
+            constexpr std::size_t kMaxBars = 800;
+            const std::size_t group =
+                std::max<std::size_t>(1, (peaks.size() + kMaxBars - 1) / kMaxBars);
+            const std::size_t bars = (peaks.size() + group - 1) / group;
+            recordingWaveDisplay_.assign(bars, 0.0f);
+            for (std::size_t i = 0; i < peaks.size(); ++i) {
+                float& bucket = recordingWaveDisplay_[i / group];
+                bucket = std::max(bucket, peaks[i]);
+            }
+
+            for (float peak : recordingWaveDisplay_) {
+                recordingWaveScale_ = std::max(recordingWaveScale_, peak);
+            }
+            const double scale = recordingWaveScale_ > 1e-4f ? recordingWaveScale_ : 1.0f;
+
+            while (recordingWaveElements_.size() < recordingWaveDisplay_.size()) {
+                Rml::ElementPtr bar = document_->CreateElement("div");
+                bar->SetClass("clip-wave", true);
+                Rml::Element* raw = bar.get();
+                recordingClipElement_->AppendChild(std::move(bar));
+                recordingWaveElements_.push_back(raw);
+            }
+
+            for (std::size_t i = recordingWaveDisplay_.size(); i < recordingWaveElements_.size(); ++i) {
+                if (recordingWaveElements_[i]) recordingWaveElements_[i]->SetProperty("display", "none");
+            }
+
+            const double sampleRate = engine_.recordingSampleRate();
+            const double stepPx =
+                sampleRate > 0.0
+                    ? static_cast<double>(engine_.recordingPeakWindow()) / sampleRate *
+                          pixelsPerSecond_ * static_cast<double>(group)
+                    : 0.0;
+            for (std::size_t i = 0; i < recordingWaveDisplay_.size(); ++i) {
+                Rml::Element* bar = recordingWaveElements_[i];
+                if (!bar) continue;
+                const double amplitude =
+                    std::clamp(static_cast<double>(recordingWaveDisplay_[i]) / scale, 0.0, 1.0);
+                bar->SetProperty("display", "block");
+                bar->SetProperty("left", px(static_cast<double>(i) * stepPx));
+                bar->SetProperty("width", px(std::max(1.0, stepPx)));
+                bar->SetProperty("top", pct((1.0 - amplitude) * 50.0));
+                bar->SetProperty("height", pct(amplitude * 100.0));
+            }
+        }
+    }
 
     for (const auto& entry : activeNotes_) {
         const auto element = recordingActiveElements_.find(entry.first);

@@ -92,6 +92,10 @@ void Engine::stop() {
 bool Engine::startAudioRecording(const std::string& deviceId) {
     audioRecordQueue_ = std::make_unique<SpscQueue<float, (1u << 18)>>();
     audioRecordData_.clear();
+    audioRecordPeaks_.clear();
+    audioRecordPeakScanned_ = 0;
+    audioRecordPartialCount_ = 0;
+    audioRecordPartialPeak_ = 0.0f;
     audioRecordSampleRate_ = sampleRate_;
     audioRecordChannels_ = 2;
     recordingAudio_ = true;
@@ -128,6 +132,19 @@ void Engine::pollAudioRecording() {
         if (count <= 0) break;
         audioRecordData_.insert(audioRecordData_.end(), buffer, buffer + count);
     }
+
+    const int channels = std::max(1, audioRecordChannels_);
+    const std::size_t frames = audioRecordData_.size() / static_cast<std::size_t>(channels);
+    for (std::size_t frame = audioRecordPeakScanned_; frame < frames; ++frame) {
+        audioRecordPartialPeak_ =
+            std::max(audioRecordPartialPeak_, std::fabs(audioRecordData_[frame * channels]));
+        if (++audioRecordPartialCount_ >= kWaveformWindow) {
+            audioRecordPeaks_.push_back(audioRecordPartialPeak_);
+            audioRecordPartialPeak_ = 0.0f;
+            audioRecordPartialCount_ = 0;
+        }
+    }
+    audioRecordPeakScanned_ = frames;
 }
 
 std::shared_ptr<const AudioClipData> Engine::finishAudioRecording() {
@@ -142,6 +159,10 @@ std::shared_ptr<const AudioClipData> Engine::finishAudioRecording() {
     data->channels = audioRecordChannels_;
     data->samples = std::move(audioRecordData_);
     audioRecordData_.clear();
+    audioRecordPeaks_.clear();
+    audioRecordPeakScanned_ = 0;
+    audioRecordPartialCount_ = 0;
+    audioRecordPartialPeak_ = 0.0f;
     return data;
 }
 

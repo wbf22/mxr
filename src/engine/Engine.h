@@ -137,6 +137,17 @@ public:
     std::shared_ptr<const AudioClipData> finishAudioRecording();
     bool isAudioRecording() const { return recordingAudio_; }
 
+    // Live amplitude envelope of the in-progress recording: one entry per
+    // `recordingPeakWindow` frames, appended incrementally by
+    // `pollAudioRecording` on the control thread. Empty when not recording.
+    const std::vector<float>& recordingPeaks() const { return audioRecordPeaks_; }
+    std::size_t recordingPeakWindow() const { return kWaveformWindow; }
+    double recordingSampleRate() const { return audioRecordSampleRate_; }
+
+    // Frames per amplitude bucket shared by the live and committed waveform
+    // renderers so both look identical.
+    static constexpr std::size_t kWaveformWindow = 1024;
+
     // Stores captured audio as an asset and returns its key.
     std::string storeRecordedAudio(std::shared_ptr<const AudioClipData> data);
 
@@ -201,6 +212,10 @@ private:
     int audioRecordChannels_ = 2;
     std::unique_ptr<SpscQueue<float, (1u << 18)>> audioRecordQueue_;
     std::vector<float> audioRecordData_;
+    std::vector<float> audioRecordPeaks_;
+    std::size_t audioRecordPeakScanned_ = 0;
+    std::size_t audioRecordPartialCount_ = 0;
+    float audioRecordPartialPeak_ = 0.0f;
     std::uint64_t recordAssetCounter_ = 0;
 
     std::vector<float> scratch_[kScratchChannels];

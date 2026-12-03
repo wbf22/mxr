@@ -90,11 +90,20 @@ input:placeholder-shown {
 
 select {
 	text-align: left;
+	overflow: hidden;
 }
 
 select selectvalue {
+	display: block;
+	box-sizing: border-box;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
 	color: #e8e8ee;
-	margin-right: 22dp;
+}
+
+.midi-select selectvalue {
+	width: 142dp;
 }
 
 select selectarrow {
