@@ -664,6 +664,19 @@ scrollbarcorner {
 	color: #e8e8ee;
 }
 
+#sw-actions {
+	display: flex;
+	align-items: center;
+}
+
+#sw-actions > * {
+	margin-left: 8dp;
+}
+
+#sw-status {
+	font-size: 12dp;
+}
+
 #sw-body {
 	display: flex;
 }

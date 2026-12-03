@@ -43,10 +43,7 @@
 		<button data-event-click="save_project">Save</button>
 		<button data-event-click="open_project">Open</button>
 		<button data-event-click="export_audio">Export</button>
-		<span class="muted">undo {{undo_depth}} / redo {{redo_depth}}</span>
-		<button data-event-click="scan_plugins">Scan Plugins</button>
 		<button data-event-click="toggle_keyboard">Keys</button>
-		<span class="muted">{{plugin_status}}</span>
 	</div>
 	<div id="timeline">
 		<div id="ruler-row">
@@ -60,7 +57,11 @@
 	<div id="slot-window" class="hidden">
 		<div id="sw-header">
 			<span id="sw-title">Plugins</span>
-			<button data-event-click="close_slot_window">Close</button>
+			<div id="sw-actions">
+				<span id="sw-status" class="muted">{{plugin_status}}</span>
+				<button data-event-click="scan_plugins">Scan Plugins</button>
+				<button data-event-click="close_slot_window">Close</button>
+			</div>
 		</div>
 		<div id="sw-body">
 			<div id="sw-chain-col">
