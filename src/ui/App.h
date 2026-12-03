@@ -274,6 +274,7 @@ private:
     Rml::ElementFormControlSelect* midiSelect_ = nullptr;
     std::vector<MidiDeviceInfo> midiDevices_;
     std::uint64_t midiDeviceScanFrame_ = 0;
+    bool pluginEditorOpen_ = false;
 
     Rml::Element* exportDialog_ = nullptr;
     std::string exportPath_;

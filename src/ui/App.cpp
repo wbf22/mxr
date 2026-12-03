@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -10,6 +11,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -430,8 +432,19 @@ bool App::keyDownCallback(Rml::Context* /*context*/, Rml::Input::KeyIdentifier k
 
 int App::run() {
     if (!init()) return 1;
+
+    // Frame pacing is manual so the loop keeps turning even if the window gets
+    // occluded (see the vsync toggle in frame()).
+    using Clock = std::chrono::steady_clock;
+    auto nextFrame = Clock::now();
     while (Backend::ProcessEvents(context_, &App::keyDownCallback)) {
         frame();
+        nextFrame += std::chrono::milliseconds(16);
+        if (nextFrame > Clock::now()) {
+            std::this_thread::sleep_until(nextFrame);
+        } else {
+            nextFrame = Clock::now();
+        }
     }
     return 0;
 }
@@ -462,6 +475,19 @@ void App::frame() {
     if (recording_ && !project_.transport().playing.load()) stopRecording();
     pollMidiInput();
     engine_.pollPluginEditors();
+
+    // While a plugin editor is open, drop vsync: an occluded-window swap can
+    // block the frame loop, which would starve the editor's host-driven event
+    // loop and leave it unresponsive until the window is moved. Normal mxr keeps
+    // vsync for smooth presentation.
+    const bool editorOpen = engine_.hasOpenPluginEditor();
+    if (editorOpen != pluginEditorOpen_) {
+        pluginEditorOpen_ = editorOpen;
+        if (GLFWwindow* window = glfwGetCurrentContext()) {
+            glfwSwapInterval(editorOpen ? 0 : 1);
+        }
+    }
+
     updateTimelineExtent();
 
     // Periodically rescan so hotplugged MIDI devices show up in the picker.

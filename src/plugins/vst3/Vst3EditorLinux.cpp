@@ -190,16 +190,22 @@ public:
 private:
     bool createWindows(int width, int height, bool resizable);
     void onXEvent(const XEvent& event);
+    void onChildWindowCreated(Window child);
+    void sendXEmbedMessage(Window target, long message, long detail = 0, long data1 = 0,
+                           long data2 = 0);
 
     st::IPtr<vst::IEditController> controller_;
     st::IPtr<st::IPlugView> view_;
     Display* display_ = nullptr;
     Window window_ = 0;
     Window plugParent_ = 0;
+    Window plugWindow_ = 0;
     Atom wmDelete_ = None;
+    Atom xEmbedAtom_ = None;
     int width_ = 0;
     int height_ = 0;
     bool visible_ = false;
+    bool activated_ = false;
 };
 
 Vst3Editor::~Vst3Editor() {
@@ -215,13 +221,16 @@ Vst3Editor::~Vst3Editor() {
         XDestroyWindow(display_, window_);
         window_ = 0;
         plugParent_ = 0;
+        plugWindow_ = 0;
     }
 }
 
 bool Vst3Editor::show() {
+    activated_ = false;
     if (window_) {
         XMapWindow(display_, plugParent_);
         XMapWindow(display_, window_);
+        XRaiseWindow(display_, window_);
         XFlush(display_);
         visible_ = true;
         return true;
@@ -270,6 +279,7 @@ bool Vst3Editor::show() {
 
     XMapWindow(display_, plugParent_);
     XMapWindow(display_, window_);
+    XRaiseWindow(display_, window_);
     XSync(display_, False);
     visible_ = true;
     return true;
@@ -294,6 +304,7 @@ bool Vst3Editor::createWindows(int width, int height, bool resizable) {
     XStoreName(display_, window_, "mxr");
     wmDelete_ = XInternAtom(display_, "WM_DELETE_WINDOW", False);
     XSetWMProtocols(display_, window_, &wmDelete_, 1);
+    xEmbedAtom_ = XInternAtom(display_, "_XEMBED", False);
 
     XSizeHints* hints = XAllocSizeHints();
     if (hints) {
@@ -309,7 +320,7 @@ bool Vst3Editor::createWindows(int width, int height, bool resizable) {
     }
 
     XSelectInput(display_, window_,
-                 StructureNotifyMask | FocusChangeMask | ExposureMask);
+                 StructureNotifyMask | FocusChangeMask | ExposureMask | VisibilityChangeMask);
 
     XSetWindowAttributes parentAttrs{};
     parentAttrs.override_redirect = True;
@@ -343,6 +354,12 @@ void Vst3Editor::onXEvent(const XEvent& event) {
                 hide();
             }
             break;
+        case CreateNotify:
+            // The plugin editor creates its window as a child of plugParent_.
+            if (event.xcreatewindow.parent == plugParent_) {
+                onChildWindowCreated(event.xcreatewindow.window);
+            }
+            break;
         case ConfigureNotify: {
             if (event.xconfigure.window != window_) break;
             const int width = event.xconfigure.width;
@@ -365,18 +382,91 @@ void Vst3Editor::onXEvent(const XEvent& event) {
             if (view_) view_->onSize(&rect);
             break;
         }
+        case VisibilityNotify:
+            // Fire once the WM has actually placed and exposed the window, then
+            // raise/focus it ourselves. Raising before the WM maps the window
+            // races its placement and the editor stays behind/unfocused until
+            // the user moves it.
+            if (event.xvisibility.window == window_ && !activated_) {
+                activated_ = true;
+                XRaiseWindow(display_, window_);
+                const Window target = plugWindow_ ? plugWindow_ : window_;
+                XSetInputFocus(display_, target, RevertToParent, CurrentTime);
+                XSync(display_, False);
+            }
+            break;
         case FocusIn:
-            if (event.xfocus.window == window_ && view_ && visible_) view_->onFocus(true);
+            if (event.xfocus.window == window_ && view_ && visible_) {
+                view_->onFocus(true);
+                if (plugWindow_) {
+                    sendXEmbedMessage(plugWindow_, 4 /*XEMBED_FOCUS_IN*/, 0, plugParent_, 0);
+                }
+            }
             break;
         case FocusOut:
-            if (event.xfocus.window == window_ && view_ && visible_) view_->onFocus(false);
+            if (event.xfocus.window == window_ && view_ && visible_) {
+                view_->onFocus(false);
+                if (plugWindow_) {
+                    sendXEmbedMessage(plugWindow_, 5 /*XEMBED_FOCUS_OUT*/, 0, plugParent_, 0);
+                }
+            }
             break;
         case DestroyNotify:
+            if (event.xdestroywindow.window == plugWindow_) plugWindow_ = 0;
             EditorRunLoop::instance().unregisterWindow(event.xdestroywindow.window);
             break;
         default:
             break;
     }
+}
+
+void Vst3Editor::sendXEmbedMessage(Window target, long message, long detail, long data1,
+                                   long data2) {
+    if (!display_ || !target || xEmbedAtom_ == None) return;
+    XEvent event{};
+    event.xclient.type = ClientMessage;
+    event.xclient.window = target;
+    event.xclient.message_type = xEmbedAtom_;
+    event.xclient.format = 32;
+    event.xclient.data.l[0] = CurrentTime;
+    event.xclient.data.l[1] = message;
+    event.xclient.data.l[2] = detail;
+    event.xclient.data.l[3] = data1;
+    event.xclient.data.l[4] = data2;
+    XSendEvent(display_, target, False, NoEventMask, &event);
+}
+
+void Vst3Editor::onChildWindowCreated(Window child) {
+    // Juce and other toolkits rely on the XEMBED handshake to learn their
+    // parent, size their editor and become active. Without it the editor
+    // renders but never accepts input.
+    plugWindow_ = child;
+
+    long version = 0;
+    const Atom infoAtom = XInternAtom(display_, "_XEMBED_INFO", True);
+    if (infoAtom != None) {
+        Atom actualType = None;
+        int actualFormat = 0;
+        unsigned long count = 0;
+        unsigned long after = 0;
+        unsigned char* data = nullptr;
+        if (XGetWindowProperty(display_, child, infoAtom, 0, 2, False, infoAtom, &actualType,
+                               &actualFormat, &count, &after, &data) == Success &&
+            data) {
+            if (actualFormat == 32 && count >= 1) {
+                version = reinterpret_cast<long*>(data)[0];
+            }
+            XFree(data);
+        }
+    }
+
+    sendXEmbedMessage(child, 0 /*XEMBED_EMBEDDED_NOTIFY*/, 0, plugParent_, version);
+    XMapWindow(display_, child);
+    XResizeWindow(display_, child, width_ > 0 ? width_ : 1, height_ > 0 ? height_ : 1);
+    XSetInputFocus(display_, child, RevertToParent, CurrentTime);
+    sendXEmbedMessage(child, 1 /*XEMBED_WINDOW_ACTIVATE*/, 0, plugParent_, version);
+    sendXEmbedMessage(child, 4 /*XEMBED_FOCUS_IN*/, 0, plugParent_, version);
+    XSync(display_, False);
 }
 
 st::tresult PLUGIN_API Vst3Editor::resizeView(st::IPlugView* view, st::ViewRect* newSize) {

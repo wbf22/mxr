@@ -4,10 +4,12 @@
 #include <cstdint>
 #include <cstring>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
 #include "engine/AudioNode.h"
+#include "engine/SpscQueue.h"
 #include "plugins/vst3/Vst3Editor.h"
 #include "pluginterfaces/base/funknown.h"
 #include "pluginterfaces/base/funknownimpl.h"
@@ -91,6 +93,13 @@ public:
 
     std::vector<std::uint8_t> data_;
     st::int64 pos_ = 0;
+};
+
+// A processor -> edit-controller parameter update. Produced on the audio thread
+// and applied on the control thread so we never call the controller from RT.
+struct PendingParamChange {
+    vst::ParamID id = 0;
+    vst::ParamValue value = 0.0;
 };
 
 class Vst3Instance : public AudioNode {
@@ -272,16 +281,25 @@ public:
     bool openEditor() override {
         if (!controller_) return false;
         if (!editor_) editor_ = createVst3Editor(controller_.get());
-        return editor_ && showVst3Editor(editor_);
+        const bool shown = editor_ && showVst3Editor(editor_);
+        if (shown) editorOpen_ = true;
+        return shown;
     }
 
     void closeEditor() override {
         if (editor_) hideVst3Editor(editor_);
+        editorOpen_ = false;
     }
 
+    bool isEditorOpen() const override { return editorOpen_; }
+
     // Services the plugin's Linux run-loop file descriptors (e.g. its editor
-    // connection) from the control thread's frame loop.
-    void tickEditor() override { pollVst3EditorEvents(); }
+    // connection) and applies pending processor -> controller parameter updates,
+    // both from the control thread's frame loop.
+    void tickEditor() override {
+        pollVst3EditorEvents();
+        applyPendingControllerParams();
+    }
 
     bool getState(std::vector<std::uint8_t>& out) const override {
         if (!component_) return false;
@@ -388,7 +406,9 @@ public:
             vst::ParamValue value = 0.0;
             st::int32 sampleOffset = 0;
             queue->getPoint(0, sampleOffset, value);
-            controller_->setParamNormalized(queue->getParameterId(), value);
+            // Never touch the edit controller from the audio thread: defer to
+            // the control thread (see applyPendingControllerParams).
+            pendingControllerParams_.push({queue->getParameterId(), value});
         }
         inputParams_.clearQueue();
         outputParams_.clearQueue();
@@ -397,6 +417,24 @@ public:
     }
 
 private:
+    // Drains processor-originated parameter updates on the control thread,
+    // coalescing to the latest value per parameter so a chatty plugin cannot
+    // flood the controller/GUI.
+    void applyPendingControllerParams() {
+        if (!controller_) return;
+
+        PendingParamChange buffer[256];
+        std::unordered_map<vst::ParamID, vst::ParamValue> latest;
+        for (;;) {
+            const int count = pendingControllerParams_.pop(buffer, 256);
+            if (count <= 0) break;
+            for (int i = 0; i < count; ++i) latest[buffer[i].id] = buffer[i].value;
+        }
+        for (const auto& entry : latest) {
+            controller_->setParamNormalized(entry.first, entry.second);
+        }
+    }
+
     VST3::Hosting::Module::Ptr module_;
     bool instrument_ = false;
     vst::HostApplication hostApp_;
@@ -407,12 +445,15 @@ private:
     st::IPtr<vst::ConnectionProxy> controllerCP_;
     st::IPtr<ComponentHandler> handler_;
     Vst3Editor* editor_ = nullptr;
+    bool editorOpen_ = false;
     vst::HostProcessData processData_;
     vst::ProcessContext processContext_;
     vst::ParameterChanges inputParams_;
     vst::ParameterChanges outputParams_;
     vst::EventList inputEvents_{2048};
     vst::EventList outputEvents_;
+    // Audio thread -> control thread. Bounded; drops (stale) on overflow.
+    SpscQueue<PendingParamChange, 2048> pendingControllerParams_;
 };
 
 } // namespace

@@ -94,6 +94,11 @@ public:
     // frame.
     void pollPluginEditors();
 
+    // True while at least one hosted plugin editor window is shown. The app uses
+    // this to drop vsync (an occluded-window swap can block the frame loop,
+    // which would starve the plugin editors' host-driven event loops).
+    bool hasOpenPluginEditor() const;
+
     // Hosted plugin state (opaque bytes), control thread only.
     bool pluginState(std::uint64_t slotId, std::vector<std::uint8_t>& out) const;
     bool setPluginState(std::uint64_t slotId, const std::vector<std::uint8_t>& data);

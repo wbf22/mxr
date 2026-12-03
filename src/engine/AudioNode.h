@@ -43,6 +43,8 @@ public:
     virtual bool hasEditor() const { return false; }
     virtual bool openEditor() { return false; }
     virtual void closeEditor() {}
+    // Whether the editor window is currently shown. Control thread only.
+    virtual bool isEditorOpen() const { return false; }
     // Per-frame editor event servicing. Control thread only.
     virtual void tickEditor() {}
 
