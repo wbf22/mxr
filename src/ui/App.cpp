@@ -55,8 +55,8 @@ constexpr const char* kAssetDir = MXR_ASSET_DIR;
 constexpr const char* kFontDir = MXR_FONT_DIR;
 constexpr double kSnapBeats = 0.25;
 
-constexpr int kPrLowNote = 48;   // C3
-constexpr int kPrHighNote = 72;  // C5
+constexpr int kPrLowNote = 24;   // C1
+constexpr int kPrHighNote = 96;  // C7
 constexpr int kPrRows = kPrHighNote - kPrLowNote + 1;
 
 bool isBlackKey(int pitch) {
@@ -381,6 +381,8 @@ bool App::init() {
     prGrid_->AddEventListener("dblclick", this);
     prGrid_->AddEventListener("mousedown", this);
     if (prScroll_) prScroll_->AddEventListener("mousescroll", this);
+    if (prKeys_) prKeys_->AddEventListener("mousescroll", this);
+    if (prRuler_) prRuler_->AddEventListener("mousescroll", this);
     // Key/mouse events are dispatched to the context root when nothing is
     // focused, so listen there rather than on the document element.
     Rml::Element* event_root = context_->GetRootElement();
@@ -535,6 +537,19 @@ void App::frame() {
     syncTrackHeaders();
     updatePlayhead();
     context_->Update();
+
+    if (prCenterPending_ && prScroll_ && prGrid_) {
+        prCenterPending_ = false;
+        const float viewH = prScroll_->GetClientHeight();
+        const float contentH = prGrid_->GetClientHeight();
+        const float rowTop =
+            static_cast<float>(kPrHighNote - prCenterPitch_) * static_cast<float>(prRowHeight_);
+        const float top = std::clamp(
+            rowTop + static_cast<float>(prRowHeight_) * 0.5f - viewH * 0.5f,
+            0.0f, std::max(0.0f, contentH - viewH));
+        prScroll_->SetScrollTop(top);
+        if (prKeys_) prKeys_->SetScrollTop(top);
+    }
     Backend::BeginFrame();
     context_->Render();
     Backend::PresentFrame();
@@ -1428,8 +1443,20 @@ void App::openPianoRoll(TrackId track_id, ClipId clip_id) {
     pianoClip_ = clip_id;
     selectedNotes_.clear();
     pianoRoll_->SetClass("hidden", false);
-    if (prScroll_) prScroll_->SetScrollLeft(0.0f);
+    if (prScroll_) {
+        prScroll_->SetScrollLeft(0.0f);
+        prScroll_->SetScrollTop(0.0f);
+    }
+    if (prRuler_) prRuler_->SetScrollLeft(0.0f);
+    if (prKeys_) prKeys_->SetScrollTop(0.0f);
     buildPianoRoll();
+
+    const MidiNote* first = nullptr;
+    for (const MidiNote& note : clip->notes) {
+        if (!first || note.startBeats < first->startBeats) first = &note;
+    }
+    prCenterPitch_ = first ? first->pitch : 60;
+    prCenterPending_ = true;
 }
 
 void App::closePianoRoll() {
@@ -1516,18 +1543,16 @@ void App::buildPianoRoll() {
     }
     prTotalBeats_ = std::max(4.0, std::ceil(maxEnd / 4.0) * 4.0 + 4.0);
 
+    const float prevTop = prScroll_ ? prScroll_->GetScrollTop() : 0.0f;
+    const float prevLeft = prScroll_ ? prScroll_->GetScrollLeft() : 0.0f;
+
     prKeys_->SetInnerRML("");
     prGrid_->SetInnerRML("");
     prGrid_->SetProperty("width", px(prTotalBeats_ * prPixelsPerBeat_));
     prGrid_->SetProperty("height", px(kPrRows * prRowHeight_));
 
-    Rml::ElementPtr spacer = document_->CreateElement("div");
-    spacer->SetClass("pr-key-spacer", true);
-    prKeys_->AppendChild(std::move(spacer));
-
     if (prRuler_) {
         prRuler_->SetInnerRML("");
-        prRuler_->SetProperty("width", px(prTotalBeats_ * prPixelsPerBeat_));
         for (double beat = 0.0; beat <= prTotalBeats_ + 1e-6; beat += 4.0) {
             Rml::ElementPtr label = document_->CreateElement("div");
             label->SetClass("pr-bar-label", true);
@@ -1596,6 +1621,13 @@ void App::buildPianoRoll() {
 
         prGrid_->AppendChild(std::move(element));
     }
+
+    if (prScroll_) {
+        prScroll_->SetScrollTop(prevTop);
+        prScroll_->SetScrollLeft(prevLeft);
+    }
+    if (prKeys_) prKeys_->SetScrollTop(prevTop);
+    if (prRuler_) prRuler_->SetScrollLeft(prevLeft);
 }
 
 void App::refreshNoteSelection() {
@@ -2653,8 +2685,26 @@ void App::ProcessEvent(Rml::Event& event) {
             }
             event.StopPropagation();
         } else if (prScroll_) {
-            const float target = prScroll_->GetScrollLeft() - delta * 64.0f;
-            prScroll_->SetScrollLeft(std::max(0.0f, target));
+            bool shift = false;
+            if (GLFWwindow* window = glfwGetCurrentContext()) {
+                shift = glfwGetKey(window, GLFW_KEY_LEFT_SHIFT) == GLFW_PRESS ||
+                        glfwGetKey(window, GLFW_KEY_RIGHT_SHIFT) == GLFW_PRESS;
+            }
+            if (shift) {
+                const float maxTop = std::max(
+                    0.0f, prGrid_->GetClientHeight() - prScroll_->GetClientHeight());
+                const float top = std::clamp(
+                    prScroll_->GetScrollTop() + delta * 64.0f, 0.0f, maxTop);
+                prScroll_->SetScrollTop(top);
+                if (prKeys_) prKeys_->SetScrollTop(top);
+            } else {
+                const float maxLeft = std::max(
+                    0.0f, prGrid_->GetClientWidth() - prScroll_->GetClientWidth());
+                const float left = std::clamp(
+                    prScroll_->GetScrollLeft() - delta * 64.0f, 0.0f, maxLeft);
+                prScroll_->SetScrollLeft(left);
+                if (prRuler_) prRuler_->SetScrollLeft(left);
+            }
             event.StopPropagation();
         }
         return;

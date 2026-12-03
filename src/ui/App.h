@@ -203,6 +203,8 @@ private:
     Rml::Element* prScroll_ = nullptr;
     Rml::Element* prRuler_ = nullptr;
     Rml::Element* prGridSelect_ = nullptr;
+    bool prCenterPending_ = false;
+    int prCenterPitch_ = 60;
     double prTotalBeats_ = 16.0;
     double prGridBeats_ = 0.25;
     Rml::String prGridLabel_ = "1/16";

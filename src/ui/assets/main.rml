@@ -136,10 +136,15 @@
 			<button data-event-click="close_piano_roll">Close</button>
 		</div>
 		<div id="pr-body">
-			<div id="pr-keys"></div>
-			<div id="pr-scroll">
+			<div id="pr-keys-col">
+				<div class="pr-key-spacer"></div>
+				<div id="pr-keys"></div>
+			</div>
+			<div id="pr-main">
 				<div id="pr-ruler"></div>
-				<div id="pr-grid"></div>
+				<div id="pr-scroll">
+					<div id="pr-grid"></div>
+				</div>
 			</div>
 		</div>
 	</div>
