@@ -87,6 +87,11 @@ std::string AssetLibrary::createTone(double seconds, double frequency, double sa
     return name;
 }
 
+void AssetLibrary::add(const std::string& key, std::shared_ptr<const AudioClipData> data) {
+    if (key.empty() || !data) return;
+    assets_[key] = std::move(data);
+}
+
 double AssetLibrary::durationSeconds(const std::string& key) const {
     auto data = get(key);
     if (!data || data->sampleRate <= 0.0) return 0.0;

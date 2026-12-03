@@ -23,6 +23,7 @@ public:
     std::shared_ptr<const AudioClipData> get(const std::string& key) const;
     bool loadFile(const std::string& path, double targetSampleRate);
     std::string createTone(double seconds, double frequency, double sampleRate);
+    void add(const std::string& key, std::shared_ptr<const AudioClipData> data);
     double durationSeconds(const std::string& key) const;
 
 private:

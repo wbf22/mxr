@@ -30,6 +30,8 @@ Engine::Engine(Project& project) : project_(project) {
         channel.assign(kScratchFrames, 0.0f);
     }
 
+    audioRecordQueue_ = std::make_unique<SpscQueue<float, (1u << 18)>>();
+
     ma_device_config config = ma_device_config_init(ma_device_type_playback);
     config.playback.format = ma_format_f32;
     config.playback.channels = 2;
@@ -85,6 +87,69 @@ void Engine::stop() {
         ma_device_stop(device_);
         running_ = false;
     }
+}
+
+bool Engine::startAudioRecording(const std::string& deviceId) {
+    audioRecordQueue_ = std::make_unique<SpscQueue<float, (1u << 18)>>();
+    audioRecordData_.clear();
+    audioRecordSampleRate_ = sampleRate_;
+    audioRecordChannels_ = 2;
+    recordingAudio_ = true;
+
+    SpscQueue<float, (1u << 18)>* queue = audioRecordQueue_.get();
+    const bool ok = audioInput_.start(
+        [queue](const float* data, int frames, int channels) {
+            if (channels <= 1) {
+                for (int i = 0; i < frames; ++i) {
+                    queue->push(data[i]);
+                    queue->push(data[i]);
+                }
+            } else {
+                const int total = frames * channels;
+                for (int i = 0; i < total; ++i) queue->push(data[i]);
+            }
+        },
+        deviceId, sampleRate_);
+    if (!ok) {
+        recordingAudio_ = false;
+        return false;
+    }
+
+    const double rate = audioInput_.sampleRate();
+    if (rate > 0.0) audioRecordSampleRate_ = rate;
+    return true;
+}
+
+void Engine::pollAudioRecording() {
+    if (!recordingAudio_ || !audioRecordQueue_) return;
+    float buffer[2048];
+    for (;;) {
+        const int count = audioRecordQueue_->pop(buffer, 2048);
+        if (count <= 0) break;
+        audioRecordData_.insert(audioRecordData_.end(), buffer, buffer + count);
+    }
+}
+
+std::shared_ptr<const AudioClipData> Engine::finishAudioRecording() {
+    if (!recordingAudio_) return nullptr;
+    pollAudioRecording();
+    audioInput_.stop();
+    recordingAudio_ = false;
+
+    if (audioRecordData_.empty()) return nullptr;
+    auto data = std::make_shared<AudioClipData>();
+    data->sampleRate = audioRecordSampleRate_;
+    data->channels = audioRecordChannels_;
+    data->samples = std::move(audioRecordData_);
+    audioRecordData_.clear();
+    return data;
+}
+
+std::string Engine::storeRecordedAudio(std::shared_ptr<const AudioClipData> data) {
+    if (!data) return std::string();
+    const std::string key = "recording:" + std::to_string(recordAssetCounter_++);
+    assets_.add(key, std::move(data));
+    return key;
 }
 
 void Engine::submitMidi(const MidiEvent& event) {

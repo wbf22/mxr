@@ -40,6 +40,8 @@
 		</select>
 		<label class="tempo-label">MIDI In</label>
 		<select id="midi-device" class="midi-select" data-event-change="midi_device_changed"></select>
+		<label class="tempo-label">Audio In</label>
+		<select id="audio-device" class="midi-select" data-event-change="audio_device_changed"></select>
 		<button data-event-click="save_project">Save</button>
 		<button data-event-click="open_project">Open</button>
 		<button data-event-click="export_audio">Export</button>

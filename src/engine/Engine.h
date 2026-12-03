@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "engine/AudioAsset.h"
+#include "engine/AudioInput.h"
 #include "engine/AudioNode.h"
 #include "engine/MidiInput.h"
 #include "engine/PluginHost.h"
@@ -117,6 +118,28 @@ public:
     bool selectMidiDevice(const std::string& deviceId);
     const std::string& midiDeviceId() const { return midiDeviceId_; }
 
+    // Audio input device picker. The selected id is remembered and used by the
+    // next audio recording; no capture device is opened until then.
+    std::vector<AudioDeviceInfo> listAudioInputDevices() { return audioInput_.listDevices(); }
+    bool selectAudioInputDevice(const std::string& deviceId) {
+        audioInputDeviceId_ = deviceId;
+        return true;
+    }
+    const std::string& audioInputDeviceId() const { return audioInputDeviceId_; }
+
+    // Control-thread audio recording. `startAudioRecording` opens the selected
+    // input and begins buffering captured frames. `pollAudioRecording` drains
+    // the capture ring into a buffer and should be called once per control
+    // frame. `finishAudioRecording` closes the input and returns the captured
+    // samples (or null when nothing was captured).
+    bool startAudioRecording(const std::string& deviceId);
+    void pollAudioRecording();
+    std::shared_ptr<const AudioClipData> finishAudioRecording();
+    bool isAudioRecording() const { return recordingAudio_; }
+
+    // Stores captured audio as an asset and returns its key.
+    std::string storeRecordedAudio(std::shared_ptr<const AudioClipData> data);
+
     // Live MIDI produced on the control thread (e.g. the on-screen keyboard),
     // monitored on the audio thread.
     void queueLocalMidi(const MidiEvent& event) { localMidi_.push(event); }
@@ -167,6 +190,18 @@ private:
     std::atomic<TrackId> armedTrack_{0};
     MidiEvent liveMidi_[64];
     int liveMidiCount_ = 0;
+
+    // Audio capture/recording. The capture callback runs on the input device's
+    // audio thread and pushes into `audioRecordQueue_`; the control thread
+    // drains it in `pollAudioRecording`.
+    AudioInput audioInput_;
+    std::string audioInputDeviceId_;
+    bool recordingAudio_ = false;
+    double audioRecordSampleRate_ = 48000.0;
+    int audioRecordChannels_ = 2;
+    std::unique_ptr<SpscQueue<float, (1u << 18)>> audioRecordQueue_;
+    std::vector<float> audioRecordData_;
+    std::uint64_t recordAssetCounter_ = 0;
 
     std::vector<float> scratch_[kScratchChannels];
     std::vector<float> masterScratch_[kScratchChannels];

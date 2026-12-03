@@ -34,6 +34,7 @@ add_library(mxr_core
   src/core/UndoStack.cpp
   src/core/Project.cpp
   src/engine/AudioAsset.cpp
+  src/engine/AudioInput.cpp
   src/engine/Engine.cpp
   src/engine/ExportAudio.cpp
   src/engine/ProjectIO.cpp

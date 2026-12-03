@@ -236,6 +236,12 @@ bool App::init() {
             engine_.selectMidiDevice(id);
         });
     constructor.BindEventCallback(
+        "audio_device_changed",
+        [this](Rml::DataModelHandle, Rml::Event& event, const Rml::VariantList&) {
+            const Rml::String id = event.GetParameter<Rml::String>("value", "");
+            engine_.selectAudioInputDevice(id);
+        });
+    constructor.BindEventCallback(
         "close_piano_roll", [this](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
             closePianoRoll();
         });
@@ -355,6 +361,8 @@ bool App::init() {
         rmlui_dynamic_cast<Rml::ElementFormControl*>(document_->GetElementById("tempo-input"));
     midiSelect_ =
         rmlui_dynamic_cast<Rml::ElementFormControlSelect*>(document_->GetElementById("midi-device"));
+    audioSelect_ =
+        rmlui_dynamic_cast<Rml::ElementFormControlSelect*>(document_->GetElementById("audio-device"));
     slotWindow_ = document_->GetElementById("slot-window");
     swTitle_ = document_->GetElementById("sw-title");
     swChain_ = document_->GetElementById("sw-chain");
@@ -389,6 +397,7 @@ bool App::init() {
 
     scanPlugins();
     refreshMidiDevices();
+    refreshAudioDevices();
 
     exportPath_ = defaultExportPath();
     lastPlaying_ = project_.transport().playing.load();
@@ -485,6 +494,7 @@ void App::frame() {
     }
     if (recording_ && !project_.transport().playing.load()) stopRecording();
     pollMidiInput();
+    if (recordingAudio_) engine_.pollAudioRecording();
     engine_.pollPluginEditors();
 
     // While a plugin editor is open, drop vsync: an occluded-window swap can
@@ -505,6 +515,11 @@ void App::frame() {
     if (++midiDeviceScanFrame_ >= 60) {
         midiDeviceScanFrame_ = 0;
         refreshMidiDevices();
+    }
+    // Audio device enumeration is heavier, so scan less often.
+    if (++audioDeviceScanFrame_ >= 300) {
+        audioDeviceScanFrame_ = 0;
+        refreshAudioDevices();
     }
 
     const double viewport = rulerClip_ ? rulerClip_->GetClientWidth() : 0.0;
@@ -579,6 +594,29 @@ void App::refreshMidiDevices() {
     if (!available) selected = midiDevices_.empty() ? std::string() : midiDevices_.front().id;
     if (selected != current) engine_.selectMidiDevice(selected);
     if (!selected.empty()) midiSelect_->SetValue(selected);
+}
+
+void App::refreshAudioDevices() {
+    if (!audioSelect_) return;
+
+    std::vector<AudioDeviceInfo> devices = engine_.listAudioInputDevices();
+    if (devices == audioDevices_ && audioSelect_->GetNumOptions() > 0) return;
+    audioDevices_ = std::move(devices);
+
+    audioSelect_->RemoveAll();
+    for (const AudioDeviceInfo& device : audioDevices_) {
+        audioSelect_->Add(device.name, device.id);
+    }
+
+    const std::string current = engine_.audioInputDeviceId();
+    const bool available = std::any_of(
+        audioDevices_.begin(), audioDevices_.end(),
+        [&current](const AudioDeviceInfo& device) { return device.id == current; });
+
+    std::string selected = current;
+    if (!available) selected = audioDevices_.empty() ? std::string() : audioDevices_.front().id;
+    if (selected != current) engine_.selectAudioInputDevice(selected);
+    if (!selected.empty()) audioSelect_->SetValue(selected);
 }
 
 void App::syncTimeSignatureControls() {
@@ -2016,6 +2054,19 @@ void App::buildBrowserList() {
     if (!swList_) return;
     swList_->SetInnerRML("");
 
+    const bool wantInstruments = slotMode_ == SlotMode::Source;
+
+    // A source track can be backed by audio clips instead of an instrument, so
+    // offer that alongside the instruments so the user can switch back.
+    if (wantInstruments) {
+        Rml::ElementPtr audio = document_->CreateElement("div");
+        audio->SetClass("browser-item", true);
+        audio->SetId("browser:audio");
+        audio->AddEventListener("mouseup", this);
+        audio->SetInnerRML("Audio (Clips)");
+        swList_->AppendChild(std::move(audio));
+    }
+
     std::string lowered;
     for (char c : model_.plugin_filter) {
         lowered.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
@@ -2029,8 +2080,6 @@ void App::buildBrowserList() {
         swList_->AppendChild(std::move(empty));
         return;
     }
-
-    const bool wantInstruments = slotMode_ == SlotMode::Source;
 
     std::vector<std::size_t> visible;
     for (std::size_t i = 0; i < scannedPlugins_.size(); ++i) {
@@ -2160,7 +2209,8 @@ void App::toggleRecord(TrackId track_id) {
 
 void App::startRecording(TrackId track_id) {
     if (track_id == kMasterTrackId) return; // the master bus records nothing
-    if (!project_.findTrack(track_id)) return;
+    const Track* track = project_.findTrack(track_id);
+    if (!track) return;
 
     recording_ = true;
     recordingTrack_ = track_id;
@@ -2171,8 +2221,12 @@ void App::startRecording(TrackId track_id) {
 
     project_.transport().playing.store(true);
 
-    // Arm the track so the live MIDI we receive is sent to its instrument.
-    if (const Track* track = project_.findTrack(track_id)) {
+    // Audio tracks capture from the selected input; instrument tracks listen
+    // for live MIDI so the instrument can be recorded as notes.
+    recordingAudio_ = !track->instrument.has_value();
+    if (recordingAudio_) {
+        recordingAudio_ = engine_.startAudioRecording(engine_.audioInputDeviceId());
+    } else {
         engine_.setArmedTrack(track_id);
     }
 
@@ -2191,7 +2245,7 @@ void App::ensureRecordingPreview() {
 
     Rml::ElementPtr preview = document_->CreateElement("div");
     preview->SetClass("clip", true);
-    preview->SetClass("midi", true);
+    if (!recordingAudio_) preview->SetClass("midi", true);
     preview->SetClass("recording", true);
     Rml::Element* previewRaw = preview.get();
 
@@ -2222,6 +2276,35 @@ Rml::Element* App::appendRecordingNote(int pitch, double start_beat, double leng
 
 void App::stopRecording() {
     if (!recording_) return;
+
+    if (recordingAudio_) {
+        auto data = engine_.finishAudioRecording();
+        const double beat = project_.transport().positionBeats.load();
+        if (data && data->frameCount() > 0 && beat - recordingStartBeat_ >= 0.05) {
+            const std::string key = engine_.storeRecordedAudio(data);
+            Clip clip;
+            clip.type = ClipType::Audio;
+            clip.name = "Audio";
+            clip.source = key;
+            clip.startBeats = recordingStartBeat_;
+            clip.lengthBeats = std::max(0.25, beat - recordingStartBeat_);
+            const TrackId track = recordingTrack_;
+            auto command = std::make_unique<AddClipCommand>(track, clip, "Record Audio");
+            AddClipCommand* raw = command.get();
+            undo_.perform(std::move(command));
+            selectTrack(track);
+            selectedClip_ = raw->clipId();
+        }
+        if (Rml::Element* button =
+                document_->GetElementById("record:" + std::to_string(recordingTrack_))) {
+            button->SetClass("active", false);
+        }
+        recording_ = false;
+        recordingAudio_ = false;
+        recordingTrack_ = 0;
+        recordingClipElement_ = nullptr;
+        return;
+    }
 
     const double beat = project_.transport().positionBeats.load();
     for (auto& entry : activeNotes_) {
@@ -2279,7 +2362,7 @@ void App::pollMidiInput() {
 }
 
 void App::recordMidiEvent(const MidiEvent& event) {
-    if (!recording_ || recordingTrack_ == 0) return;
+    if (!recording_ || recordingAudio_ || recordingTrack_ == 0) return;
 
     const double beat = project_.transport().positionBeats.load();
     if (event.type == MidiEvent::Type::NoteOn && event.velocity > 0.0f) {
@@ -2821,6 +2904,11 @@ void App::ProcessEvent(Rml::Event& event) {
         if (id == "ctx:removetrack") {
             removeTrack(contextTrack_);
             hideContextMenu();
+            event.StopPropagation();
+            return;
+        }
+        if (id == "browser:audio") {
+            removeInstrument(slotTrack_);
             event.StopPropagation();
             return;
         }

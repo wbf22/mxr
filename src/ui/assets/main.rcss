@@ -365,11 +365,9 @@ button.primary:hover {
 }
 
 .lane {
-	position: absolute;
-	left: 170dp;
-	right: 0;
-	top: 0;
-	bottom: 0;
+	position: relative;
+	flex: 1 1 0;
+	min-width: 0;
 	overflow: hidden;
 	background: #161821;
 	border-bottom: 1dp #23262f;

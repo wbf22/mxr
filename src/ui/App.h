@@ -14,6 +14,7 @@
 #include "core/Param.h"
 #include "core/Project.h"
 #include "core/UndoStack.h"
+#include "engine/AudioInput.h"
 #include "engine/MidiInput.h"
 #include "engine/PluginHost.h"
 
@@ -72,6 +73,7 @@ private:
     void syncModel();
     void syncTrackHeaders();
     void refreshMidiDevices();
+    void refreshAudioDevices();
 
     void buildRulerTicks();
     void rebuildTimeline();
@@ -260,6 +262,7 @@ private:
     ClipId pianoClip_ = 0;
 
     bool recording_ = false;
+    bool recordingAudio_ = false;
     TrackId recordingTrack_ = 0;
     double recordingStartBeat_ = 0.0;
     std::vector<MidiNote> recordingNotes_;
@@ -274,6 +277,9 @@ private:
     Rml::ElementFormControlSelect* midiSelect_ = nullptr;
     std::vector<MidiDeviceInfo> midiDevices_;
     std::uint64_t midiDeviceScanFrame_ = 0;
+    Rml::ElementFormControlSelect* audioSelect_ = nullptr;
+    std::vector<AudioDeviceInfo> audioDevices_;
+    std::uint64_t audioDeviceScanFrame_ = 0;
     bool pluginEditorOpen_ = false;
 
     Rml::Element* exportDialog_ = nullptr;
