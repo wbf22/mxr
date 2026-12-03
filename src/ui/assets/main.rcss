@@ -185,6 +185,8 @@ button.primary:hover {
 }
 
 .slot-row {
+	display: flex;
+	align-items: center;
 	margin: 2dp 10dp 4dp 10dp;
 	padding: 3dp 6dp;
 	font-size: 11dp;
@@ -194,6 +196,14 @@ button.primary:hover {
 
 .slot-row:hover {
 	background: #2a3048;
+}
+
+.slot-label {
+	flex: 1 1 0;
+	min-width: 0;
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
 }
 
 .slot-tag {
@@ -233,7 +243,8 @@ button.primary:hover {
 }
 
 .slot-open {
-	float: right;
+	flex: 0 0 auto;
+	margin-left: 6dp;
 	font-size: 9dp;
 	color: #8ab4ff;
 	padding: 0 3dp;
@@ -246,6 +257,7 @@ button.primary:hover {
 }
 
 .add-plugin-row {
+	display: block;
 	color: #9aa0b5;
 	border: 1dp #454b63;
 }
@@ -504,6 +516,10 @@ scrollbarvertical,
 scrollbarhorizontal,
 scrollbarcorner {
 	display: none;
+	width: 0;
+	height: 0;
+	padding: 0;
+	margin: 0;
 }
 
 #slot-window {
@@ -590,12 +606,15 @@ scrollbarcorner {
 }
 
 #sw-chain-col {
-	width: 300dp;
+	flex: 0 0 300dp;
+	min-width: 0;
 	margin-right: 10dp;
 }
 
 #sw-browser-col {
-	flex: 1;
+	flex: 1 1 0;
+	min-width: 0;
+	overflow: hidden;
 }
 
 .sw-col-label {
@@ -614,6 +633,7 @@ scrollbarcorner {
 .chain-item {
 	display: flex;
 	align-items: center;
+	box-sizing: border-box;
 	padding: 4dp 6dp;
 	border-bottom: 1dp #23262f;
 	color: #dfe3f0;
@@ -625,7 +645,11 @@ scrollbarcorner {
 }
 
 .chain-name {
-	flex: 1;
+	flex: 1 1 0;
+	min-width: 0;
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
 }
 
 .chain-item button {
@@ -646,6 +670,7 @@ scrollbarcorner {
 }
 
 .sw-search {
+	box-sizing: border-box;
 	width: 100%;
 	margin-bottom: 4dp;
 }
@@ -658,11 +683,15 @@ scrollbarcorner {
 }
 
 .browser-item {
+	box-sizing: border-box;
 	padding: 6dp 8dp;
 	background: #22252f;
 	border-bottom: 1dp #2a2d3a;
 	color: #dfe3f0;
 	font-size: 13dp;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
 }
 
 .browser-item:hover {

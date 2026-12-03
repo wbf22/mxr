@@ -896,10 +896,13 @@ Rml::ElementPtr App::buildTrackHeader(const Track& track, bool is_master) {
         source->SetClass("slot-row", true);
         source->SetClass("source-row", true);
         source->SetId("source:" + std::to_string(track.id));
+        Rml::ElementPtr sourceLabelEl = document_->CreateElement("span");
+        sourceLabelEl->SetClass("slot-label", true);
         const std::string sourceLabel =
             track.instrument ? ("<span class=\"slot-tag\">INST</span> " + track.instrument->name)
                              : "<span class=\"slot-tag\">SRC</span> Audio (clips)";
-        source->SetInnerRML(sourceLabel);
+        sourceLabelEl->SetInnerRML(sourceLabel);
+        source->AppendChild(std::move(sourceLabelEl));
         source->AddEventListener("mousedown", this);
         if (track.instrument) {
             Rml::ElementPtr open = document_->CreateElement("span");
@@ -917,7 +920,10 @@ Rml::ElementPtr App::buildTrackHeader(const Track& track, bool is_master) {
         insert->SetClass("slot-row", true);
         insert->SetClass("insert-row", true);
         insert->SetId(makeInsertId(track.id, slot.id));
-        insert->SetInnerRML("<span class=\"slot-tag\">FX</span> " + slot.name);
+        Rml::ElementPtr insertLabel = document_->CreateElement("span");
+        insertLabel->SetClass("slot-label", true);
+        insertLabel->SetInnerRML("<span class=\"slot-tag\">FX</span> " + slot.name);
+        insert->AppendChild(std::move(insertLabel));
         insert->AddEventListener("mousedown", this);
 
         Rml::ElementPtr open = document_->CreateElement("span");
