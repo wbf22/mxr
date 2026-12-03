@@ -2,6 +2,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
 #include <string>
@@ -76,6 +77,14 @@ public:
     void rebuildPlan(const Project& project);
     void setTrackGain(TrackId id, float gain);
     void syncTrackGains(const Project& project);
+
+    // Offline render of the current plan from beat 0 to `endBeats`, streamed to
+    // `sink` as interleaved stereo float frames at the device sample rate.
+    // Control thread only. The device must be stopped first: plugin instances
+    // are shared with the audio thread, so rendering while it runs would
+    // re-enter their DSP. Returns false if there is no plan or nothing to render.
+    using AudioSink = std::function<void(const float* interleaved, int frames)>;
+    bool renderSong(double endBeats, const AudioSink& sink);
 
     // Opens/closes a hosted plugin's native editor window (control thread).
     bool openPluginEditor(std::uint64_t slotId);

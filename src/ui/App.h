@@ -139,6 +139,12 @@ private:
     const std::vector<float>& peaksForSource(const std::string& source);
     Rml::Element* appendRecordingNote(int pitch, double start_beat, double length_beats);
 
+    void openExportDialog();
+    void closeExportDialog();
+    void browseExportPath();
+    void runExport();
+    static std::string defaultExportPath();
+
     void openPianoRoll(TrackId track_id, ClipId clip_id);
     void closePianoRoll();
     void buildPianoRoll();
@@ -268,6 +274,9 @@ private:
     Rml::ElementFormControlSelect* midiSelect_ = nullptr;
     std::vector<MidiDeviceInfo> midiDevices_;
     std::uint64_t midiDeviceScanFrame_ = 0;
+
+    Rml::Element* exportDialog_ = nullptr;
+    std::string exportPath_;
 
     Rml::Element* contextMenu_ = nullptr;
     Rml::Element* keyboardWindow_ = nullptr;

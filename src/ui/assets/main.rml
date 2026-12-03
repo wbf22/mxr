@@ -42,6 +42,7 @@
 		<select id="midi-device" class="midi-select" data-event-change="midi_device_changed"></select>
 		<button data-event-click="save_project">Save</button>
 		<button data-event-click="open_project">Open</button>
+		<button data-event-click="export_audio">Export</button>
 		<span class="muted">undo {{undo_depth}} / redo {{redo_depth}}</span>
 		<button data-event-click="scan_plugins">Scan Plugins</button>
 		<button data-event-click="toggle_keyboard">Keys</button>
@@ -70,6 +71,42 @@
 				<div class="sw-col-label">Available</div>
 				<input id="sw-search" class="sw-search" type="text" data-value="plugin_filter" placeholder="Search plugins"/>
 				<div id="sw-list"></div>
+			</div>
+		</div>
+	</div>
+	<div id="export-dialog" class="hidden">
+		<div id="ex-header">
+			<span id="ex-title">Export Audio</span>
+			<button data-event-click="export_cancel">Close</button>
+		</div>
+		<div id="ex-body">
+			<div class="ex-row">
+				<label class="ex-label">File</label>
+				<input id="ex-path" class="ex-path" type="text" placeholder="output.wav"/>
+				<button data-event-click="export_browse">Browse...</button>
+			</div>
+			<div class="ex-row">
+				<label class="ex-label">Format</label>
+				<select id="ex-format" class="ex-select">
+					<option value="wav" selected>WAV</option>
+				</select>
+				<label class="ex-label">Bit depth</label>
+				<select id="ex-depth" class="ex-select">
+					<option value="f32" selected>32-bit float</option>
+					<option value="i16">16-bit PCM</option>
+				</select>
+				<label class="ex-label">Channels</label>
+				<select id="ex-channels" class="ex-select">
+					<option value="stereo" selected>Stereo</option>
+					<option value="mono">Mono</option>
+				</select>
+			</div>
+			<div class="ex-row">
+				<span class="muted">Sample rate {{sample_rate}} Hz, whole song plus a short tail.</span>
+			</div>
+			<div class="ex-row ex-actions">
+				<span id="ex-status" class="ex-status"></span>
+				<button class="primary" data-event-click="export_confirm">Export</button>
 			</div>
 		</div>
 	</div>

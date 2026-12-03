@@ -448,6 +448,96 @@ void Engine::render(float* interleaved, int channels, int frames) {
     transport.positionBeats.store(beats);
 }
 
+bool Engine::renderSong(double endBeats, const AudioSink& sink) {
+    const RenderPlan* plan = plan_.load(std::memory_order_acquire);
+    if (!plan || endBeats <= 0.0) return false;
+
+    for (const auto& track : plan->tracks) {
+        if (track->instrument) track->instrument->allNotesOff();
+    }
+
+    const std::vector<TempoChange>& tempoMap = plan->tempoMap;
+    const double endSeconds = timeAt(tempoMap, endBeats);
+    const long long totalFrames = static_cast<long long>(std::llround(endSeconds * sampleRate_));
+    if (totalFrames <= 0) return false;
+
+    std::vector<float> block(static_cast<std::size_t>(kScratchFrames) * kScratchChannels, 0.0f);
+
+    double beats = 0.0;
+    double seconds = 0.0;
+
+    for (long long base = 0; base < totalFrames;) {
+        const double tempo = tempoAt(tempoMap, beats);
+        if (tempo <= 0.0) break;
+        const double framesPerBeat = sampleRate_ * 60.0 / tempo;
+
+        long long count = std::min<long long>(kScratchFrames, totalFrames - base);
+        const double nextChange = nextTempoChangeAt(tempoMap, beats);
+        if (nextChange < std::numeric_limits<double>::infinity()) {
+            const double framesToChange = (nextChange - beats) * framesPerBeat;
+            if (framesToChange < static_cast<double>(count)) {
+                count = std::max<long long>(1, static_cast<long long>(std::ceil(framesToChange)));
+            }
+        }
+        const int n = static_cast<int>(count);
+
+        float* scratch[kScratchChannels] = {scratch_[0].data(), scratch_[1].data()};
+        std::memset(masterScratch_[0].data(), 0, sizeof(float) * static_cast<std::size_t>(n));
+        std::memset(masterScratch_[1].data(), 0, sizeof(float) * static_cast<std::size_t>(n));
+        std::memset(block.data(), 0, sizeof(float) * static_cast<std::size_t>(n) * kScratchChannels);
+
+        for (const auto& track : plan->tracks) {
+            std::memset(scratch[0], 0, sizeof(float) * static_cast<std::size_t>(n));
+            std::memset(scratch[1], 0, sizeof(float) * static_cast<std::size_t>(n));
+
+            ProcessContext ctx;
+            ctx.sampleRate = sampleRate_;
+            ctx.blockSize = n;
+            ctx.positionBeats = beats;
+            ctx.beatsPerBlock = n / framesPerBeat;
+            ctx.tempo = tempo;
+            ctx.samplePosition = seconds * sampleRate_;
+            ctx.playing = true;
+
+            if (track->instrument) {
+                renderInstrumentMidi(*track, tempoMap, seconds, n, ctx);
+                track->instrument->process(ctx, scratch, kScratchChannels, n);
+            }
+
+            renderTrackSources(*track, tempoMap, seconds, n, scratch,
+                               track->instrument == nullptr);
+
+            for (AudioNode* insert : track->inserts) {
+                if (insert) insert->process(ctx, scratch, kScratchChannels, n);
+            }
+
+            const float gain = track->gain.load(std::memory_order_relaxed);
+            for (int i = 0; i < n; ++i) {
+                masterScratch_[0][i] += scratch[0][i] * gain;
+                masterScratch_[1][i] += scratch[1][i] * gain;
+            }
+        }
+
+        ProcessContext masterCtx;
+        masterCtx.sampleRate = sampleRate_;
+        masterCtx.blockSize = n;
+        masterCtx.positionBeats = beats;
+        masterCtx.beatsPerBlock = n / framesPerBeat;
+        masterCtx.tempo = tempo;
+        masterCtx.samplePosition = seconds * sampleRate_;
+        masterCtx.playing = true;
+        applyMaster(plan, block.data(), kScratchChannels, n, masterCtx);
+
+        sink(block.data(), n);
+
+        base += count;
+        beats += count / framesPerBeat;
+        seconds += count / sampleRate_;
+    }
+
+    return true;
+}
+
 bool Engine::loadFileAsset(const std::string& path) {
     return assets_.loadFile(path, sampleRate_);
 }

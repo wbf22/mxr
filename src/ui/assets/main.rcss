@@ -518,6 +518,61 @@ scrollbarcorner {
 	z-index: 12;
 }
 
+#export-dialog {
+	position: absolute;
+	left: 50%;
+	top: 120dp;
+	margin-left: -230dp;
+	width: 460dp;
+	background: #1b1d27;
+	border: 1dp #454b63;
+	padding: 12dp;
+	z-index: 20;
+}
+
+#ex-header {
+	display: flex;
+	justify-content: space-between;
+	align-items: center;
+	margin-bottom: 10dp;
+}
+
+#ex-title {
+	font-size: 14dp;
+	color: #e8e8ee;
+}
+
+.ex-row {
+	display: flex;
+	align-items: center;
+	margin-bottom: 8dp;
+}
+
+.ex-label {
+	font-size: 11dp;
+	color: #9aa0b5;
+	width: 64dp;
+}
+
+.ex-path {
+	flex: 1;
+	margin-right: 4dp;
+}
+
+.ex-select {
+	margin-right: 10dp;
+}
+
+.ex-actions {
+	justify-content: flex-end;
+}
+
+.ex-status {
+	flex: 1;
+	font-size: 11dp;
+	color: #9aa0b5;
+}
+
 #sw-header {
 	display: flex;
 	justify-content: space-between;

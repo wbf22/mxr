@@ -4,6 +4,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <map>
 #include <memory>
 #include <optional>
@@ -37,6 +38,7 @@
 #include "core/commands/SetTempoCommand.h"
 #include "core/commands/SetTimeSignatureCommand.h"
 #include "engine/Engine.h"
+#include "engine/ExportAudio.h"
 #include "engine/ProjectIO.h"
 #include "ui/FileDialog.h"
 
@@ -293,6 +295,22 @@ bool App::init() {
             toggleKeyboard();
         });
     constructor.BindEventCallback(
+        "export_audio", [this](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
+            openExportDialog();
+        });
+    constructor.BindEventCallback(
+        "export_cancel", [this](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
+            closeExportDialog();
+        });
+    constructor.BindEventCallback(
+        "export_browse", [this](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
+            browseExportPath();
+        });
+    constructor.BindEventCallback(
+        "export_confirm", [this](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
+            runExport();
+        });
+    constructor.BindEventCallback(
         "close_slot_window", [this](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
             closeSlotWindow();
         });
@@ -330,6 +348,7 @@ bool App::init() {
     swList_ = document_->GetElementById("sw-list");
     keyboardWindow_ = document_->GetElementById("keyboard");
     keyboardKeys_ = document_->GetElementById("keyboard-keys");
+    exportDialog_ = document_->GetElementById("export-dialog");
     contextMenu_ = document_->GetElementById("context-menu");
     if (!ruler_ || !playhead_ || !rows_ || !timeline_ || !pianoRoll_ || !prKeys_ || !prGrid_)
         return false;
@@ -358,6 +377,7 @@ bool App::init() {
     scanPlugins();
     refreshMidiDevices();
 
+    exportPath_ = defaultExportPath();
     lastPlaying_ = project_.transport().playing.load();
     return true;
 }
@@ -369,6 +389,7 @@ void App::shutdown() {
     pianoRoll_ = prKeys_ = prGrid_ = prScroll_ = prRuler_ = nullptr;
     slotWindow_ = swTitle_ = swChain_ = swList_ = nullptr;
     keyboardWindow_ = keyboardKeys_ = nullptr;
+    exportDialog_ = nullptr;
     selectedHeader_ = nullptr;
     dragElement_ = dragLane_ = highlightedLane_ = masterLane_ = faderFill_ = nullptr;
     laneElements_.clear();
@@ -1335,6 +1356,68 @@ void App::closePianoRoll() {
     pianoTrack_ = 0;
     pianoClip_ = 0;
     selectedNotes_.clear();
+}
+
+std::string App::defaultExportPath() {
+    if (const char* home = std::getenv("HOME"); home && *home) {
+        return std::string(home) + "/mxr-export.wav";
+    }
+    return "mxr-export.wav";
+}
+
+void App::openExportDialog() {
+    if (!exportDialog_) return;
+    if (Rml::ElementFormControl* path =
+            rmlui_dynamic_cast<Rml::ElementFormControl*>(document_->GetElementById("ex-path"))) {
+        path->SetValue(exportPath_);
+    }
+    if (Rml::Element* status = document_->GetElementById("ex-status")) {
+        status->SetInnerRML("");
+    }
+    exportDialog_->SetClass("hidden", false);
+}
+
+void App::closeExportDialog() {
+    if (exportDialog_) exportDialog_->SetClass("hidden", true);
+}
+
+void App::browseExportPath() {
+    const std::string picked = pickSaveFile(exportPath_);
+    if (picked.empty()) return;
+    exportPath_ = picked;
+    if (Rml::ElementFormControl* path =
+            rmlui_dynamic_cast<Rml::ElementFormControl*>(document_->GetElementById("ex-path"))) {
+        path->SetValue(exportPath_);
+    }
+}
+
+void App::runExport() {
+    Rml::ElementFormControl* path =
+        rmlui_dynamic_cast<Rml::ElementFormControl*>(document_->GetElementById("ex-path"));
+    Rml::ElementFormControlSelect* depth =
+        rmlui_dynamic_cast<Rml::ElementFormControlSelect*>(document_->GetElementById("ex-depth"));
+    Rml::ElementFormControlSelect* channels =
+        rmlui_dynamic_cast<Rml::ElementFormControlSelect*>(document_->GetElementById("ex-channels"));
+    Rml::Element* status = document_->GetElementById("ex-status");
+
+    ExportOptions options;
+    options.path = path ? path->GetValue() : exportPath_;
+    if (!options.path.empty()) exportPath_ = options.path;
+    if (depth && depth->GetValue() == "i16") options.bitDepth = ExportBitDepth::I16;
+    if (channels && channels->GetValue() == "mono") options.channels = ExportChannels::Mono;
+
+    project_.transport().playing.store(false);
+
+    std::string error;
+    const bool ok = exportProject(project_, engine_, options, &error);
+    if (ok) {
+        std::printf("mxr: exported to %s\n", options.path.c_str());
+        closeExportDialog();
+        return;
+    }
+
+    std::printf("mxr: export failed: %s\n", error.c_str());
+    if (status) status->SetInnerRML("Export failed: " + error);
 }
 
 void App::buildPianoRoll() {

@@ -35,6 +35,7 @@ add_library(mxr_core
   src/core/Project.cpp
   src/engine/AudioAsset.cpp
   src/engine/Engine.cpp
+  src/engine/ExportAudio.cpp
   src/engine/ProjectIO.cpp
 )
 target_include_directories(mxr_core PUBLIC src third_party)
