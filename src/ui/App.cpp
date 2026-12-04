@@ -3119,12 +3119,12 @@ void App::stopRecording() {
         }
         for (const AutomationPoint& point : recordingPitch_) lane.points.push_back(point);
         normalizeAutomationPoints(lane.points);
-        if (!lane.points.empty()) {
-            lane.startBeats = std::min(lane.startBeats, lane.points.front().beat);
-            lane.lengthBeats =
-                std::max(lane.lengthBeats, lane.points.back().beat - lane.startBeats);
-            if (lane.lengthBeats < 0.25) lane.lengthBeats = 0.25;
-        }
+        // Match the recorded take's span so the lane lines up with the MIDI clip.
+        double laneEnd = end;
+        if (!lane.points.empty()) laneEnd = std::max(laneEnd, lane.points.back().beat);
+        lane.startBeats = std::min(lane.startBeats, recordingStartBeat_);
+        lane.lengthBeats = std::max(lane.lengthBeats, laneEnd - lane.startBeats);
+        if (lane.lengthBeats < 0.25) lane.lengthBeats = 0.25;
         if (existing) {
             compound->add(std::make_unique<SetAutomationClipCommand>(track, lane,
                                                                      "Record pitch bend"));
@@ -4402,8 +4402,9 @@ void App::ProcessEvent(Rml::Event& event) {
         } else if (id.rfind("auto:", 0) == 0) {
             TrackId trackId = 0;
             AutomationClipId clipId = 0;
+            // Don't stop propagation: RmlUi only emits a following dblclick
+            // event if the mousedown was not consumed.
             if (parseAutomationId(id, trackId, clipId)) selectTrack(trackId);
-            event.StopPropagation();
         } else if (id.rfind("aep:", 0) == 0) {
             beginAutomationPointDrag(id, mouse_x, mouse_y);
             event.StopPropagation();
@@ -4440,7 +4441,8 @@ void App::ProcessEvent(Rml::Event& event) {
             bool on_header_or_clip = false;
             for (Rml::Element* e = target; e; e = e->GetParentNode()) {
                 const Rml::String& eid = e->GetId();
-                if (eid.rfind("track:", 0) == 0 || eid.rfind("clip:", 0) == 0) {
+                if (eid.rfind("track:", 0) == 0 || eid.rfind("clip:", 0) == 0 ||
+                    eid.rfind("auto:", 0) == 0) {
                     on_header_or_clip = true;
                     break;
                 }
