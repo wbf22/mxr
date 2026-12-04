@@ -16,7 +16,7 @@ struct Transport {
     std::atomic<bool> playing{false};
     std::atomic<double> positionBeats{0.0};
     std::atomic<double> tempo{120.0};
-    bool metronome = false;
+    std::atomic<bool> metronome{false};
 };
 
 // A time signature change taking effect at `positionBeats` and remaining in

@@ -206,6 +206,7 @@ private:
     Rml::Element* playhead_ = nullptr;
     Rml::Element* playheadClip_ = nullptr;
     Rml::Element* rows_ = nullptr;
+    Rml::Element* metronomeBtn_ = nullptr;
     Rml::Element* timelineHScroll_ = nullptr;
     Rml::Element* timelineThumb_ = nullptr;
     Rml::Element* pianoRoll_ = nullptr;
@@ -246,6 +247,7 @@ private:
     bool backendReady_ = false;
     bool rmlReady_ = false;
     bool lastPlaying_ = false;
+    bool lastMetronome_ = false;
     float lastPlayheadLeft_ = -1.0f;
 
     double uiScale_ = 1.0;

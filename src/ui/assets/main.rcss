@@ -159,6 +159,12 @@ button.primary:hover {
 	background: #4a6be0;
 }
 
+#metronome-btn.active {
+	background: #3a5bd0;
+	border: 1dp #5773e0;
+	color: #ffffff;
+}
+
 #timeline {
 	position: relative;
 	flex: 1 1 auto;

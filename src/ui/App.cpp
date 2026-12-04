@@ -231,6 +231,11 @@ bool App::init() {
             t.playing.store(!t.playing.load());
         });
     constructor.BindEventCallback(
+        "toggle_metronome", [this](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
+            Transport& t = project_.transport();
+            t.metronome.store(!t.metronome.load());
+        });
+    constructor.BindEventCallback(
         "midi_device_changed",
         [this](Rml::DataModelHandle, Rml::Event& event, const Rml::VariantList&) {
             const Rml::String id = event.GetParameter<Rml::String>("value", "");
@@ -345,6 +350,7 @@ bool App::init() {
     playhead_ = document_->GetElementById("playhead");
     playheadClip_ = document_->GetElementById("playhead-clip");
     rows_ = document_->GetElementById("track-rows");
+    metronomeBtn_ = document_->GetElementById("metronome-btn");
     timeline_ = document_->GetElementById("timeline");
     timelineHScroll_ = document_->GetElementById("timeline-hscroll");
     timelineThumb_ = document_->GetElementById("timeline-thumb");
@@ -565,6 +571,12 @@ void App::syncModel() {
         lastPlaying_ = playing;
         model_.play_label = playing ? "Pause" : "Play";
         model_handle_.DirtyVariable("play_label");
+    }
+
+    const bool metronome = t.metronome.load();
+    if (metronome != lastMetronome_) {
+        lastMetronome_ = metronome;
+        if (metronomeBtn_) metronomeBtn_->SetClass("active", metronome);
     }
 
     model_.position_text = formatBeats(t.positionBeats.load());

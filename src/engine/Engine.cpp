@@ -20,6 +20,19 @@ double midiFrequency(int pitch) {
     return 440.0 * std::pow(2.0, (pitch - 69) / 12.0);
 }
 
+// The time signature in effect at `beats` for a sorted signature list.
+const TimeSignature& signatureAt(const std::vector<TimeSignature>& signatures, double beats) {
+    const TimeSignature* found = &signatures.front();
+    for (const TimeSignature& ts : signatures) {
+        if (ts.positionBeats <= beats + 1e-9) {
+            found = &ts;
+        } else {
+            break;
+        }
+    }
+    return *found;
+}
+
 } // namespace
 
 Engine::Engine(Project& project) : project_(project) {
@@ -46,6 +59,7 @@ Engine::Engine(Project& project) : project_(project) {
         return;
     }
     sampleRate_ = static_cast<double>(device_->sampleRate);
+    buildMetronomeClicks();
 }
 
 Engine::~Engine() {
@@ -428,6 +442,78 @@ void Engine::flushNotesOff(float* interleaved, int channels, int frames) {
     applyMaster(plan, interleaved, channels, count, masterCtx);
 }
 
+void Engine::buildMetronomeClicks() {
+    const int length = std::max(1, static_cast<int>(sampleRate_ * 0.045));
+    auto fill = [&](std::vector<float>& buffer, double frequency, float gain) {
+        buffer.resize(static_cast<std::size_t>(length));
+        for (int i = 0; i < length; ++i) {
+            const double t = static_cast<double>(i) / sampleRate_;
+            const double envelope = std::exp(-t * 70.0);
+            buffer[static_cast<std::size_t>(i)] =
+                static_cast<float>(std::sin(kTwoPi * frequency * t) * envelope * gain);
+        }
+    };
+    fill(metroAccent_, 1568.0, 0.6f);
+    fill(metroTick_, 988.0, 0.42f);
+}
+
+void Engine::resetMetronomeSchedule(double beat) {
+    const RenderPlan* plan = plan_.load(std::memory_order_acquire);
+    static const std::vector<TimeSignature> kDefaultSigs{{0.0, 4, 4}};
+    const std::vector<TimeSignature>& sigs =
+        (plan && !plan->timeSignatures.empty()) ? plan->timeSignatures : kDefaultSigs;
+
+    if (beat < 0.0) beat = 0.0;
+    const TimeSignature& ts = signatureAt(sigs, beat);
+    const double beatUnit = 4.0 / static_cast<double>(ts.denominator);
+    const double relative = beat - ts.positionBeats;
+    const double index = std::ceil(relative / beatUnit - 1e-9);
+    metroNextBeat_ = ts.positionBeats + index * beatUnit;
+    metroScheduleSet_ = true;
+    metroSample_ = 0;
+    metroClick_ = nullptr;
+}
+
+void Engine::renderMetronome(float* interleaved, int channels, int frames, double beatAtStart,
+                             double framesPerBeat) {
+    if (framesPerBeat <= 0.0) return;
+    if (!project_.transport().metronome.load(std::memory_order_relaxed)) return;
+
+    // The grid is not advanced while the metronome is off, so resync if it fell
+    // behind (e.g. it was just re-enabled) to avoid firing a burst of catch-up.
+    if (metroNextBeat_ < beatAtStart - 1e-6) resetMetronomeSchedule(beatAtStart);
+
+    const RenderPlan* plan = plan_.load(std::memory_order_acquire);
+    static const std::vector<TimeSignature> kDefaultSigs{{0.0, 4, 4}};
+    const std::vector<TimeSignature>& sigs =
+        (plan && !plan->timeSignatures.empty()) ? plan->timeSignatures : kDefaultSigs;
+
+    for (int i = 0; i < frames; ++i) {
+        const double current = beatAtStart + (static_cast<double>(i) + 1.0) / framesPerBeat;
+        if (metroNextBeat_ <= current + 1e-9) {
+            const TimeSignature& ts = signatureAt(sigs, metroNextBeat_);
+            const double beatUnit = 4.0 / static_cast<double>(ts.denominator);
+            const int index = static_cast<int>(
+                std::llround((metroNextBeat_ - ts.positionBeats) / beatUnit));
+            metroClick_ = (index % ts.numerator == 0) ? &metroAccent_ : &metroTick_;
+            metroSample_ = 0;
+
+            // Snap the following pulse to the grid of whichever signature applies there.
+            const double next = metroNextBeat_ + beatUnit;
+            const TimeSignature& nextTs = signatureAt(sigs, next);
+            const double nextUnit = 4.0 / static_cast<double>(nextTs.denominator);
+            const double relative = next - nextTs.positionBeats;
+            metroNextBeat_ = nextTs.positionBeats + std::ceil(relative / nextUnit - 1e-9) * nextUnit;
+        }
+
+        if (metroClick_ && metroSample_ < static_cast<int>(metroClick_->size())) {
+            const float sample = (*metroClick_)[static_cast<std::size_t>(metroSample_++)];
+            interleaved[i * channels] += sample;
+            if (channels > 1) interleaved[i * channels + 1] += sample;
+        }
+    }
+}
+
 void Engine::render(float* interleaved, int channels, int frames) {
     audioBlocks_.fetch_add(1, std::memory_order_release);
     liveMidiCount_ = monitorMidi_.pop(liveMidi_, 64);
@@ -435,6 +521,9 @@ void Engine::render(float* interleaved, int channels, int frames) {
 
     Transport& transport = project_.transport();
     if (!transport.playing.load()) {
+        metroScheduleSet_ = false;
+        metroSample_ = 0;
+        metroClick_ = nullptr;
         if (wasPlaying_) {
             wasPlaying_ = false;
             flushNotesOff(interleaved, channels, frames);
@@ -453,6 +542,11 @@ void Engine::render(float* interleaved, int channels, int frames) {
 
     double beats = transport.positionBeats.load();
     double seconds = timeAt(tempoMap, beats);
+
+    // (Re)start the metronome grid after play or a seek while playing.
+    if (!metroScheduleSet_ || std::fabs(beats - lastRenderEndBeat_) > 1e-3) {
+        resetMetronomeSchedule(beats);
+    }
 
     for (int base = 0; base < frames;) {
         const double tempo = tempoAt(tempoMap, beats);
@@ -526,11 +620,15 @@ void Engine::render(float* interleaved, int channels, int frames) {
                         count, masterCtx);
         }
 
+        renderMetronome(interleaved + static_cast<std::size_t>(base) * channels, channels, count,
+                        beats, framesPerBeat);
+
         base += count;
         beats += count / framesPerBeat;
         seconds += count / sampleRate_;
     }
 
+    lastRenderEndBeat_ = beats;
     transport.positionBeats.store(beats);
 }
 
@@ -640,6 +738,7 @@ void Engine::rebuildPlan(const Project& project) {
     auto* next = new RenderPlan();
     next->tracks.reserve(project.tracks().size());
     next->tempoMap = project.tempoChanges();
+    next->timeSignatures = project.timeSignatures();
 
     // Instances outlive removal: old plans may still reference them for a callback.
     auto ensureInstance = [&](const PluginSlot& slot, bool isInstrument) -> AudioNode* {

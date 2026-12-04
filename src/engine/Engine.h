@@ -15,6 +15,7 @@
 #include "engine/MidiInput.h"
 #include "engine/PluginHost.h"
 #include "engine/SpscQueue.h"
+#include "core/Project.h"
 #include "core/TempoMap.h"
 #include "core/Track.h"
 
@@ -52,6 +53,7 @@ struct RenderPlan {
     // The master bus. Every track's output is summed through its inserts and gain.
     std::unique_ptr<RenderTrack> master;
     std::vector<TempoChange> tempoMap;
+    std::vector<TimeSignature> timeSignatures;
 };
 
 class Engine {
@@ -173,6 +175,14 @@ private:
     void renderIdle(float* interleaved, int channels, int frames);
     void flushNotesOff(float* interleaved, int channels, int frames);
     void startMidiInput();
+
+    // Metronome: two pre-rendered clicks (accented downbeat and regular beat)
+    // mixed into the output while the transport is playing. All state is owned
+    // by the audio thread except the enabled flag, which is read from Transport.
+    void buildMetronomeClicks();
+    void resetMetronomeSchedule(double beat);
+    void renderMetronome(float* interleaved, int channels, int frames, double beatAtStart,
+                         double framesPerBeat);
     // Runs the accumulated master-bus scratch through the master inserts and
     // gain, then mixes it into the interleaved output.
     void applyMaster(const RenderPlan* plan, float* interleaved, int channels, int count,
@@ -220,6 +230,14 @@ private:
 
     std::vector<float> scratch_[kScratchChannels];
     std::vector<float> masterScratch_[kScratchChannels];
+
+    std::vector<float> metroAccent_;
+    std::vector<float> metroTick_;
+    const std::vector<float>* metroClick_ = nullptr;
+    int metroSample_ = 0;
+    double metroNextBeat_ = 0.0;
+    bool metroScheduleSet_ = false;
+    double lastRenderEndBeat_ = 0.0;
 };
 
 } // namespace mxr

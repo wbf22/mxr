@@ -7,7 +7,7 @@
 	<div id="topbar">
 		<button class="primary" data-event-click="toggle_play">{{play_label}}</button>
 		<span class="pos">{{position_text}}</span>
-		<span class="muted">{{sample_rate}} Hz</span>
+		<button id="metronome-btn" data-event-click="toggle_metronome">Metronome</button>
 		<label class="tempo-label">Tempo</label>
 		<input id="tempo-input" class="tempo-input" type="text" data-event-change="tempo_changed"/>
 		<span class="muted">BPM</span>
