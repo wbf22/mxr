@@ -1293,10 +1293,22 @@ scrollbarcorner {
 
 #ae-body {
 	height: 260dp;
+	display: flex;
+	flex-direction: column;
+}
+
+#ae-ruler {
+	flex: 0 0 auto;
+	height: 18dp;
+	position: relative;
+	overflow: hidden;
+	background: #1b1d27;
+	border-bottom: 1dp #2a2d3a;
 }
 
 #ae-scroll {
-	height: 100%;
+	flex: 1 1 auto;
+	min-height: 0;
 	overflow: auto;
 	background: #12141c;
 }
@@ -1304,6 +1316,13 @@ scrollbarcorner {
 #ae-grid {
 	position: relative;
 	background: #12141c;
+}
+
+.ae-bar-label {
+	position: absolute;
+	top: 3dp;
+	font-size: 10dp;
+	color: #8b90a6;
 }
 
 .ae-vline {

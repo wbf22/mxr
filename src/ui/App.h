@@ -379,6 +379,8 @@ private:
     // Automation point editor dialog.
     Rml::Element* autoEditor_ = nullptr;
     Rml::Element* autoEditorGrid_ = nullptr;
+    Rml::Element* autoEditorRuler_ = nullptr;
+    Rml::Element* autoEditorScroll_ = nullptr;
     Rml::Element* autoEditorTitle_ = nullptr;
     TrackId autoEditTrack_ = 0;
     AutomationClipId autoEditClip_ = 0;

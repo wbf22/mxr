@@ -461,6 +461,8 @@ bool App::init() {
     autoList_ = document_->GetElementById("auto-list");
     autoEditor_ = document_->GetElementById("auto-editor");
     autoEditorGrid_ = document_->GetElementById("ae-grid");
+    autoEditorRuler_ = document_->GetElementById("ae-ruler");
+    autoEditorScroll_ = document_->GetElementById("ae-scroll");
     autoEditorTitle_ = document_->GetElementById("ae-title");
     if (!ruler_ || !playhead_ || !rows_ || !timeline_ || !pianoRoll_ || !prKeys_ || !prGrid_)
         return false;
@@ -476,6 +478,8 @@ bool App::init() {
         autoEditorGrid_->AddEventListener("dblclick", this);
         autoEditorGrid_->AddEventListener("mousedown", this);
     }
+    if (autoEditorScroll_) autoEditorScroll_->AddEventListener("mousescroll", this);
+    if (autoEditorRuler_) autoEditorRuler_->AddEventListener("mousescroll", this);
     if (prScroll_) prScroll_->AddEventListener("mousescroll", this);
     if (prKeys_) prKeys_->AddEventListener("mousescroll", this);
     if (prRuler_) prRuler_->AddEventListener("mousescroll", this);
@@ -3590,6 +3594,10 @@ void App::buildAutomationEditor() {
     }
     const AutomationClip& clip = autoPointDragging_ ? autoEditPreview_ : *live;
     if (autoEditorTitle_) autoEditorTitle_->SetInnerRML("Automation - " + clip.name);
+
+    const float prevLeft = autoEditorScroll_ ? autoEditorScroll_->GetScrollLeft() : 0.0f;
+    const float prevTop = autoEditorScroll_ ? autoEditorScroll_->GetScrollTop() : 0.0f;
+
     autoEditorGrid_->SetInnerRML("");
 
     const double ppb = autoEditPxPerBeat_;
@@ -3598,6 +3606,17 @@ void App::buildAutomationEditor() {
     const double height = 240.0 * uiScale_;
     autoEditorGrid_->SetProperty("width", px(width));
     autoEditorGrid_->SetProperty("height", px(height));
+
+    if (autoEditorRuler_) {
+        autoEditorRuler_->SetInnerRML("");
+        for (double b = 0.0; b <= clip.lengthBeats + 1e-6; b += 4.0) {
+            Rml::ElementPtr label = document_->CreateElement("div");
+            label->SetClass("ae-bar-label", true);
+            label->SetProperty("left", px(b * ppb + 3));
+            label->SetInnerRML(std::to_string(static_cast<int>(b / 4.0) + 1));
+            autoEditorRuler_->AppendChild(std::move(label));
+        }
+    }
 
     float minv = 0.0f;
     float maxv = 1.0f;
@@ -3652,6 +3671,12 @@ void App::buildAutomationEditor() {
         dot->AddEventListener("mousedown", this);
         dot->AddEventListener("dblclick", this);
         autoEditorGrid_->AppendChild(std::move(dot));
+    }
+
+    if (autoEditorScroll_) {
+        autoEditorScroll_->SetScrollLeft(prevLeft);
+        autoEditorScroll_->SetScrollTop(prevTop);
+        if (autoEditorRuler_) autoEditorRuler_->SetScrollLeft(prevLeft);
     }
 }
 
@@ -3734,9 +3759,17 @@ void App::updateAutomationPointDrag(float mouse_x, float mouse_y) {
     double beat = autoEditPreview_.startBeats + (mouse_x - left) / autoEditPxPerBeat_;
     beat = std::clamp(beat, autoEditPreview_.startBeats,
                       autoEditPreview_.startBeats + autoEditPreview_.lengthBeats);
-    beat = autoEditPreview_.startBeats +
-           std::round((beat - autoEditPreview_.startBeats) / autoEditGridBeats_) *
-               autoEditGridBeats_;
+
+    bool alt = false;
+    if (GLFWwindow* window = glfwGetCurrentContext()) {
+        alt = glfwGetKey(window, GLFW_KEY_LEFT_ALT) == GLFW_PRESS ||
+              glfwGetKey(window, GLFW_KEY_RIGHT_ALT) == GLFW_PRESS;
+    }
+    if (!alt) {
+        beat = autoEditPreview_.startBeats +
+               std::round((beat - autoEditPreview_.startBeats) / autoEditGridBeats_) *
+                   autoEditGridBeats_;
+    }
 
     float minv = 0.0f;
     float maxv = 1.0f;
@@ -4110,6 +4143,15 @@ void App::ProcessEvent(Rml::Event& event) {
             } else {
                 scrollTimelineBy(static_cast<double>(delta) * 64.0 * uiScale_);
             }
+            event.StopPropagation();
+        } else if (autoEditorScroll_ &&
+                   (current == autoEditorScroll_ || current == autoEditorRuler_)) {
+            const float maxLeft = std::max(
+                0.0f, autoEditorGrid_->GetClientWidth() - autoEditorScroll_->GetClientWidth());
+            const float left = std::clamp(
+                autoEditorScroll_->GetScrollLeft() - delta * 64.0f, 0.0f, maxLeft);
+            autoEditorScroll_->SetScrollLeft(left);
+            if (autoEditorRuler_) autoEditorRuler_->SetScrollLeft(left);
             event.StopPropagation();
         } else if (prScroll_) {
             bool shift = false;
