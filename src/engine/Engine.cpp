@@ -497,7 +497,8 @@ void Engine::resetMetronomeSchedule(double beat) {
     const std::vector<TimeSignature>& sigs =
         (plan && !plan->timeSignatures.empty()) ? plan->timeSignatures : kDefaultSigs;
 
-    if (beat < 0.0) beat = 0.0;
+    // Negative beats are valid during the recording count-in pre-roll; the
+    // first signature governs the grid before the first change.
     const TimeSignature& ts = signatureAt(sigs, beat);
     const double beatUnit = 4.0 / static_cast<double>(ts.denominator);
     const double relative = beat - ts.positionBeats;
@@ -615,7 +616,7 @@ void Engine::render(float* interleaved, int channels, int frames) {
             ctx.positionBeats = beats;
             ctx.beatsPerBlock = count / framesPerBeat;
             ctx.tempo = tempo;
-            ctx.samplePosition = seconds * sampleRate_;
+            ctx.samplePosition = std::max(0.0, seconds * sampleRate_);
             ctx.playing = true;
 
             for (std::size_t index : plan->order) {
@@ -629,7 +630,7 @@ void Engine::render(float* interleaved, int channels, int frames) {
             masterCtx.positionBeats = beats;
             masterCtx.beatsPerBlock = count / framesPerBeat;
             masterCtx.tempo = tempo;
-            masterCtx.samplePosition = seconds * sampleRate_;
+            masterCtx.samplePosition = std::max(0.0, seconds * sampleRate_);
             masterCtx.playing = true;
             applyMaster(plan, interleaved + static_cast<std::size_t>(base) * channels, channels,
                         count, masterCtx);

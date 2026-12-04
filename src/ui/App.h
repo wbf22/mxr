@@ -135,6 +135,7 @@ private:
     void startRecording(TrackId track_id);
     void ensureRecordingPreview();
     void stopRecording();
+    void beginRecordingCapture();
     void pollMidiInput();
     void recordMidiEvent(const MidiEvent& event);
     void updateRecordingPreview();
@@ -294,6 +295,10 @@ private:
 
     bool recording_ = false;
     bool recordingAudio_ = false;
+    // Pre-roll: while true, the transport plays and the metronome counts one
+    // measure before capture actually begins at countInEndBeat_.
+    bool countInActive_ = false;
+    double countInEndBeat_ = 0.0;
     TrackId recordingTrack_ = 0;
     double recordingStartBeat_ = 0.0;
     std::vector<MidiNote> recordingNotes_;

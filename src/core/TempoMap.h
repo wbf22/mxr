@@ -35,9 +35,15 @@ inline double nextTempoChangeAt(const std::vector<TempoChange>& map, double beat
     return std::numeric_limits<double>::infinity();
 }
 
-// Seconds elapsed from beat 0 to `beats`, integrating the tempo map.
+// Seconds elapsed from beat 0 to `beats`, integrating the tempo map. Negative
+// beats (used by the recording count-in pre-roll) extrapolate linearly with the
+// tempo in effect at beat 0.
 inline double timeAt(const std::vector<TempoChange>& map, double beats) {
-    if (beats <= 0.0) return 0.0;
+    if (beats < 0.0) {
+        const double startBpm = map.empty() ? 120.0 : map.front().bpm;
+        return startBpm > 0.0 ? beats * 60.0 / startBpm : 0.0;
+    }
+    if (beats == 0.0) return 0.0;
     double seconds = 0.0;
     for (std::size_t i = 0; i < map.size(); ++i) {
         const double segmentStart = (i == 0) ? 0.0 : map[i].positionBeats;

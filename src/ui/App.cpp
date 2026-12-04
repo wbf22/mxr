@@ -614,6 +614,16 @@ void App::frame() {
         buildBrowserList();
     }
     if (recording_ && !project_.transport().playing.load()) stopRecording();
+    // Finish the count-in pre-roll and switch to capturing at the downbeat.
+    if (countInActive_ && project_.transport().playing.load() &&
+        project_.transport().positionBeats.load() >= countInEndBeat_) {
+        countInActive_ = false;
+        recordingStartBeat_ = countInEndBeat_;
+        recordingNotes_.clear();
+        activeNotes_.clear();
+        beginRecordingCapture();
+        ensureRecordingPreview();
+    }
     pollMidiInput();
     if (recordingAudio_) engine_.pollAudioRecording();
     engine_.pollPluginEditors();
@@ -2826,12 +2836,44 @@ void App::startRecording(TrackId track_id) {
 
     recording_ = true;
     recordingTrack_ = track_id;
-    recordingStartBeat_ =
+    const double recordStart =
         std::clamp(snap(project_.transport().positionBeats.load()), 0.0, timelineBeats_);
+    recordingStartBeat_ = recordStart;
     recordingNotes_.clear();
     activeNotes_.clear();
+    recordingActiveElements_.clear();
+    recordingWaveElements_.clear();
+    recordingWaveDisplay_.clear();
+    recordingWaveScale_ = 0.0f;
 
     project_.transport().playing.store(true);
+
+    // With the metronome on, roll the timeline back one measure and count in, so
+    // the take lands exactly where the playhead was when rec was hit.
+    if (project_.transport().metronome.load()) {
+        const TimeSignature ts = project_.timeSignatureAt(recordStart);
+        const double measure = std::max(1.0, ts.numerator * 4.0 / ts.denominator);
+        countInEndBeat_ = recordStart;
+        countInActive_ = true;
+        project_.transport().positionBeats.store(recordStart - measure);
+        // Monitor the instrument while the metronome counts, but hold off on
+        // opening the audio input so the count-in itself is not captured.
+        if (track->instrument) engine_.setArmedTrack(track_id);
+    } else {
+        countInActive_ = false;
+        beginRecordingCapture();
+    }
+
+    if (Rml::Element* button = document_->GetElementById("record:" + std::to_string(track_id))) {
+        button->SetClass("active", true);
+    }
+
+    if (!countInActive_) ensureRecordingPreview();
+}
+
+void App::beginRecordingCapture() {
+    const Track* track = project_.findTrack(recordingTrack_);
+    if (!track) return;
 
     // Audio tracks capture from the selected input; instrument tracks listen
     // for live MIDI so the instrument can be recorded as notes.
@@ -2839,22 +2881,12 @@ void App::startRecording(TrackId track_id) {
     if (recordingAudio_) {
         recordingAudio_ = engine_.startAudioRecording(engine_.audioInputDeviceId());
     } else {
-        engine_.setArmedTrack(track_id);
+        engine_.setArmedTrack(recordingTrack_);
     }
-
-    if (Rml::Element* button = document_->GetElementById("record:" + std::to_string(track_id))) {
-        button->SetClass("active", true);
-    }
-
-    recordingActiveElements_.clear();
-    recordingWaveElements_.clear();
-    recordingWaveDisplay_.clear();
-    recordingWaveScale_ = 0.0f;
-    ensureRecordingPreview();
 }
 
 void App::ensureRecordingPreview() {
-    if (!recording_ || recordingClipElement_) return;
+    if (!recording_ || countInActive_ || recordingClipElement_) return;
     Rml::Element* lane = laneForTrack(recordingTrack_);
     if (!lane) return;
 
@@ -2891,6 +2923,26 @@ Rml::Element* App::appendRecordingNote(int pitch, double start_beat, double leng
 
 void App::stopRecording() {
     if (!recording_) return;
+
+    // Cancelling during the count-in pre-roll produces no clip.
+    if (countInActive_) {
+        const TrackId track = recordingTrack_;
+        countInActive_ = false;
+        recording_ = false;
+        recordingAudio_ = false;
+        recordingTrack_ = 0;
+        recordingNotes_.clear();
+        activeNotes_.clear();
+        recordingActiveElements_.clear();
+        recordingClipElement_ = nullptr;
+        recordingWaveElements_.clear();
+        recordingWaveDisplay_.clear();
+        recordingWaveScale_ = 0.0f;
+        if (Rml::Element* button = document_->GetElementById("record:" + std::to_string(track))) {
+            button->SetClass("active", false);
+        }
+        return;
+    }
 
     if (recordingAudio_) {
         auto data = engine_.finishAudioRecording();
@@ -2983,7 +3035,7 @@ void App::pollMidiInput() {
 }
 
 void App::recordMidiEvent(const MidiEvent& event) {
-    if (!recording_ || recordingAudio_ || recordingTrack_ == 0) return;
+    if (!recording_ || countInActive_ || recordingAudio_ || recordingTrack_ == 0) return;
 
     const double beat = project_.transport().positionBeats.load();
     if (event.type == MidiEvent::Type::NoteOn && event.velocity > 0.0f) {
