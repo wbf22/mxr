@@ -64,6 +64,7 @@ private:
         MidiResizeLeft,
         MidiResizeRight,
         SelectBox,
+        TimelineSelect,
         TimelineScroll
     };
     enum class SlotMode { None, Source, Plugins };
@@ -160,6 +161,13 @@ private:
     void beginBoxSelect(float mouse_x, float mouse_y);
     void updateBoxSelect(float mouse_x, float mouse_y);
     void endBoxSelect();
+    void beginTimelineSelect(float mouse_x, float mouse_y);
+    void updateTimelineSelect(float mouse_x, float mouse_y);
+    void endTimelineSelect();
+    bool isClipSelected(TrackId track_id, ClipId clip_id) const;
+    std::set<ClipId> currentClipSelection() const;
+    void refreshClipSelection();
+    void duplicateSelectedClips();
     void refreshNoteSelection();
     void quantizeNotes();
     void deleteSelectedNotes();
@@ -254,6 +262,7 @@ private:
     std::uint64_t lastRevision_ = 0;
     TrackId selectedTrack_ = 0;
     ClipId selectedClip_ = 0;
+    std::set<ClipId> selectedClips_;
     TrackId contextTrack_ = 0;
     std::vector<PluginInfo> scannedPlugins_;
 

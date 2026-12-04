@@ -943,3 +943,10 @@ scrollbarcorner {
 	border: 1dp #ffd166;
 	z-index: 5;
 }
+
+.clip-select-box {
+	position: absolute;
+	background-color: rgba(74, 104, 200, 0.2);
+	border: 1dp #ffd166;
+	z-index: 5;
+}

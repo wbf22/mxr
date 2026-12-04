@@ -375,6 +375,7 @@ bool App::init() {
         return false;
 
     ruler_->AddEventListener("mousedown", this);
+    if (rows_) rows_->AddEventListener("mousedown", this);
     if (timeline_) timeline_->AddEventListener("mousescroll", this);
     if (timelineThumb_) timelineThumb_->AddEventListener("mousedown", this);
     if (timelineHScroll_) timelineHScroll_->AddEventListener("mousedown", this);
@@ -848,7 +849,7 @@ void App::rebuildTimeline() {
             if (clip.type == ClipType::Midi) {
                 element->SetClass("midi", true);
             }
-            if (track.id == selectedTrack_ && clip.id == selectedClip_) {
+            if (isClipSelected(track.id, clip.id)) {
                 element->SetClass("selected", true);
             }
             element->SetId(makeClipId(track.id, clip.id));
@@ -1161,13 +1162,10 @@ void App::beginClipDrag(Rml::Element* element, float mouse_x) {
     const Clip* clip = project_.findClip(trackId, clipId);
     if (!clip) return;
 
-    if (Rml::Element* previous = document_->GetElementById(makeClipId(selectedTrack_, selectedClip_))) {
-        previous->SetClass("selected", false);
-    }
-    element->SetClass("selected", true);
-
+    selectedClips_.clear();
     selectedTrack_ = trackId;
     selectedClip_ = clipId;
+    refreshClipSelection();
 
     dragMode_ = DragMode::Clip;
     dragTrack_ = trackId;
@@ -1356,6 +1354,7 @@ void App::duplicateTrack(TrackId track_id) {
 
     selectedTrack_ = raw->trackId();
     selectedClip_ = 0;
+    selectedClips_.clear();
 }
 
 void App::removeTrack(TrackId track_id) {
@@ -1399,16 +1398,28 @@ void App::addAudioClip(const std::string& source, const std::string& name, doubl
 
     selectedTrack_ = trackId;
     selectedClip_ = raw->clipId();
+    selectedClips_.clear();
 }
 
 void App::removeSelectedClip() {
-    if (selectedClip_ == 0) return;
-    TrackId trackId = 0;
-    if (!project_.findClipAnywhere(selectedClip_, &trackId)) {
+    const std::set<ClipId> ids = currentClipSelection();
+    if (ids.empty()) return;
+
+    auto compound = std::make_unique<CompoundCommand>(ids.size() > 1 ? "Remove clips" : "Remove clip");
+    bool any = false;
+    for (const Track& track : project_.tracks()) {
+        for (const Clip& clip : track.clips) {
+            if (ids.count(clip.id) == 0) continue;
+            compound->add(std::make_unique<RemoveClipCommand>(track.id, clip.id, "Remove clip"));
+            any = true;
+        }
+    }
+    if (!any) {
         selectedClip_ = 0;
         return;
     }
-    undo_.perform(std::make_unique<RemoveClipCommand>(trackId, selectedClip_, "Remove clip"));
+    undo_.perform(std::move(compound));
+    selectedClips_.clear();
     selectedClip_ = 0;
 }
 
@@ -1432,6 +1443,7 @@ void App::addMidiClip() {
 
     selectedTrack_ = trackId;
     selectedClip_ = raw->clipId();
+    selectedClips_.clear();
 }
 
 void App::openPianoRoll(TrackId track_id, ClipId clip_id) {
@@ -1905,6 +1917,156 @@ void App::endBoxSelect() {
     dragMode_ = DragMode::None;
 }
 
+bool App::isClipSelected(TrackId track_id, ClipId clip_id) const {
+    if (!selectedClips_.empty()) return selectedClips_.count(clip_id) > 0;
+    return track_id == selectedTrack_ && clip_id == selectedClip_;
+}
+
+std::set<ClipId> App::currentClipSelection() const {
+    if (!selectedClips_.empty()) return selectedClips_;
+    if (selectedClip_ != 0) return {selectedClip_};
+    return {};
+}
+
+void App::refreshClipSelection() {
+    if (!document_) return;
+    for (const Track& track : project_.tracks()) {
+        for (const Clip& clip : track.clips) {
+            Rml::Element* element = document_->GetElementById(makeClipId(track.id, clip.id));
+            if (element) element->SetClass("selected", isClipSelected(track.id, clip.id));
+        }
+    }
+}
+
+void App::beginTimelineSelect(float mouse_x, float mouse_y) {
+    if (!timeline_) return;
+    dragMode_ = DragMode::TimelineSelect;
+    boxMoved_ = false;
+    boxStartX_ = mouse_x;
+    boxStartY_ = mouse_y;
+    boxBaseSelection_.clear();
+
+    Rml::ElementPtr box = document_->CreateElement("div");
+    box->SetClass("clip-select-box", true);
+    box->SetProperty("left", px(0));
+    box->SetProperty("top", px(0));
+    box->SetProperty("width", px(0));
+    box->SetProperty("height", px(0));
+    boxElement_ = box.get();
+    timeline_->AppendChild(std::move(box));
+}
+
+void App::updateTimelineSelect(float mouse_x, float mouse_y) {
+    if (!timeline_ || !boxElement_) return;
+
+    if (std::abs(mouse_x - boxStartX_) > 3.0f || std::abs(mouse_y - boxStartY_) > 3.0f) {
+        boxMoved_ = true;
+    }
+
+    const double left = std::min(boxStartX_, mouse_x) - timeline_->GetAbsoluteLeft();
+    const double top = std::min(boxStartY_, mouse_y) - timeline_->GetAbsoluteTop();
+    const double right = std::max(boxStartX_, mouse_x) - timeline_->GetAbsoluteLeft();
+    const double bottom = std::max(boxStartY_, mouse_y) - timeline_->GetAbsoluteTop();
+
+    boxElement_->SetProperty("left", px(left));
+    boxElement_->SetProperty("top", px(top));
+    boxElement_->SetProperty("width", px(std::max(1.0, right - left)));
+    boxElement_->SetProperty("height", px(std::max(1.0, bottom - top)));
+
+    if (!boxMoved_) return;
+
+    const double origin_x = timeline_->GetAbsoluteLeft();
+    const double origin_y = timeline_->GetAbsoluteTop();
+    std::set<ClipId> selection = boxBaseSelection_;
+    for (const Track& track : project_.tracks()) {
+        for (const Clip& clip : track.clips) {
+            Rml::Element* element = document_->GetElementById(makeClipId(track.id, clip.id));
+            if (!element) continue;
+            const double clip_left = element->GetAbsoluteLeft() - origin_x;
+            const double clip_top = element->GetAbsoluteTop() - origin_y;
+            const double clip_right = clip_left + element->GetOffsetWidth();
+            const double clip_bottom = clip_top + element->GetOffsetHeight();
+            if (clip_left < right && clip_right > left && clip_top < bottom && clip_bottom > top) {
+                selection.insert(clip.id);
+            }
+        }
+    }
+    selectedClips_ = std::move(selection);
+    selectedClip_ = 0;
+    refreshClipSelection();
+
+    if (!selectedClips_.empty()) {
+        TrackId primary = 0;
+        for (const Track& track : project_.tracks()) {
+            if (primary != 0) break;
+            for (const Clip& clip : track.clips) {
+                if (selectedClips_.count(clip.id) != 0) {
+                    primary = track.id;
+                    break;
+                }
+            }
+        }
+        if (primary != 0 && primary != selectedTrack_) {
+            if (selectedHeader_) selectedHeader_->SetClass("selected", false);
+            selectedTrack_ = primary;
+            selectedHeader_ = document_->GetElementById(makeTrackId(primary));
+            if (selectedHeader_) selectedHeader_->SetClass("selected", true);
+        }
+    }
+}
+
+void App::endTimelineSelect() {
+    if (!boxMoved_) {
+        selectedClips_.clear();
+        selectedClip_ = 0;
+        refreshClipSelection();
+    }
+    if (boxElement_ && boxElement_->GetParentNode()) {
+        boxElement_->GetParentNode()->RemoveChild(boxElement_);
+    }
+    boxElement_ = nullptr;
+    boxMoved_ = false;
+    boxBaseSelection_.clear();
+    dragMode_ = DragMode::None;
+}
+
+void App::duplicateSelectedClips() {
+    const std::set<ClipId> ids = currentClipSelection();
+    if (ids.empty()) return;
+
+    std::vector<std::pair<TrackId, Clip>> found;
+    double min_start = 0.0;
+    double max_end = 0.0;
+    bool has_bounds = false;
+    for (const Track& track : project_.tracks()) {
+        for (const Clip& clip : track.clips) {
+            if (ids.count(clip.id) == 0) continue;
+            found.emplace_back(track.id, clip);
+            const double end = clip.startBeats + clip.lengthBeats;
+            if (!has_bounds) {
+                min_start = clip.startBeats;
+                max_end = end;
+                has_bounds = true;
+            } else {
+                min_start = std::min(min_start, clip.startBeats);
+                max_end = std::max(max_end, end);
+            }
+        }
+    }
+    if (found.empty()) return;
+
+    const double shift = max_end - min_start;
+    auto compound = std::make_unique<CompoundCommand>("Duplicate clip");
+    for (auto& entry : found) {
+        Clip copy = entry.second;
+        copy.startBeats += shift;
+        for (MidiNote& note : copy.notes) note.id = project_.allocId();
+        compound->add(
+            std::make_unique<AddClipCommand>(entry.first, std::move(copy), "Duplicate clip"));
+    }
+    undo_.perform(std::move(compound));
+}
+
 void App::showContextMenu(float x, float y,
                           const std::vector<std::pair<Rml::String, Rml::String>>& items) {
     if (!contextMenu_) return;
@@ -2229,8 +2391,10 @@ void App::selectTrack(TrackId track_id) {
     if (selectedHeader_) selectedHeader_->SetClass("selected", false);
     selectedTrack_ = track_id;
     selectedClip_ = 0;
+    selectedClips_.clear();
     selectedHeader_ = document_ ? document_->GetElementById(makeTrackId(track_id)) : nullptr;
     if (selectedHeader_) selectedHeader_->SetClass("selected", true);
+    refreshClipSelection();
 }
 
 void App::toggleRecord(TrackId track_id) {
@@ -2849,9 +3013,16 @@ void App::ProcessEvent(Rml::Event& event) {
                 TrackId trackId = 0;
                 ClipId clipId = 0;
                 if (parseClipId(id, trackId, clipId)) {
-                    selectTrack(trackId);
-                    selectedClip_ = clipId;
-                    showContextMenu(mouse_x, mouse_y, {{"ctx:removeclip", "Remove clip"}});
+                    if (selectedClips_.count(clipId) == 0) {
+                        selectTrack(trackId);
+                        selectedClip_ = clipId;
+                        refreshClipSelection();
+                    }
+                    const bool multi = selectedClips_.size() > 1;
+                    showContextMenu(
+                        mouse_x, mouse_y,
+                        {{"ctx:duplicateclip", multi ? "Duplicate clips" : "Duplicate clip"},
+                         {"ctx:removeclip", multi ? "Remove clips" : "Remove clip"}});
                 }
             } else {
                 const std::size_t colon = id.find(':');
@@ -2977,6 +3148,19 @@ void App::ProcessEvent(Rml::Event& event) {
                 selectTrack(std::stoull(id.substr(6)));
             } catch (...) {
             }
+        } else if (id == "track-rows") {
+            Rml::Element* target = event.GetTargetElement();
+            bool on_header_or_clip = false;
+            for (Rml::Element* e = target; e; e = e->GetParentNode()) {
+                const Rml::String& eid = e->GetId();
+                if (eid.rfind("track:", 0) == 0 || eid.rfind("clip:", 0) == 0) {
+                    on_header_or_clip = true;
+                    break;
+                }
+            }
+            if (!on_header_or_clip && dragMode_ == DragMode::None) {
+                beginTimelineSelect(mouse_x, mouse_y);
+            }
         }
     } else if (type == "mousemove") {
         const float move_x = event.GetParameter<float>("mouse_x", 0.0f);
@@ -2986,6 +3170,8 @@ void App::ProcessEvent(Rml::Event& event) {
             updateNoteDrag(move_x, move_y);
         } else if (dragMode_ == DragMode::SelectBox) {
             updateBoxSelect(move_x, move_y);
+        } else if (dragMode_ == DragMode::TimelineSelect) {
+            updateTimelineSelect(move_x, move_y);
         } else if (dragMode_ == DragMode::TimelineScroll) {
             updateTimelineScrollDrag(move_x);
             event.StopPropagation();
@@ -3006,9 +3192,20 @@ void App::ProcessEvent(Rml::Event& event) {
             event.StopPropagation();
             return;
         }
+        if (dragMode_ == DragMode::TimelineSelect) {
+            endTimelineSelect();
+            event.StopPropagation();
+            return;
+        }
         Rml::Element* element = event.GetCurrentElement();
         const Rml::String id = element ? element->GetId() : Rml::String();
 
+        if (id == "ctx:duplicateclip") {
+            duplicateSelectedClips();
+            hideContextMenu();
+            event.StopPropagation();
+            return;
+        }
         if (id == "ctx:removeclip") {
             removeSelectedClip();
             hideContextMenu();
