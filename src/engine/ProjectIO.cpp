@@ -181,6 +181,7 @@ void writeTrackCsv(const fs::path& dir, const Track& track, const Project& proje
     std::ofstream out(dir / "track.csv");
     out << "key,value\n";
     out << "name," << csvEscape(track.name) << "\n";
+    out << "color," << track.color << "\n";
     out << "volume," << num(project.params().value(track.volumeParam)) << "\n";
 }
 
@@ -366,15 +367,18 @@ bool loadProject(Project& project, Engine& engine, const std::string& directory,
     for (const fs::path& trackDir : trackDirs) {
         std::string trackName = "Track";
         float volume = 1.0f;
+        int color = -1;
         for (const auto& row : readCsv(trackDir / "track.csv")) {
             if (row.size() < 2) continue;
             if (row[0] == "name") trackName = row[1];
             else if (row[0] == "volume") volume = static_cast<float>(toDouble(row, 1, 1.0));
+            else if (row[0] == "color") color = toInt(row, 1, -1);
         }
 
         const TrackId trackId = project.addTrack(trackName);
         if (const Track* track = project.findTrack(trackId)) {
             project.params().setValue(track->volumeParam, volume);
+            if (color >= 0) project.setTrackColor(trackId, color);
         }
 
         loadTrackPlugins(trackDir, trackId, project, pendingStates);

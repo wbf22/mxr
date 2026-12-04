@@ -55,6 +55,7 @@ Track* Project::insertTrack(TrackId id, std::string name) {
     Track track;
     track.id = id;
     track.name = std::move(name);
+    track.color = static_cast<int>(tracks_.size()) % kTrackColorCount;
     track.volumeParam = params_.create(track.name + " Volume", ParamType::Float, {0.0f, 2.0f}, 1.0f);
     tracks_.push_back(std::move(track));
     markChanged();
@@ -74,6 +75,16 @@ bool Project::setTrackName(TrackId id, std::string name) {
     Track* track = findTrack(id);
     if (!track || track->name == name) return false;
     track->name = std::move(name);
+    markChanged();
+    return true;
+}
+
+bool Project::setTrackColor(TrackId id, int color) {
+    Track* track = findTrack(id);
+    if (!track || track->color == color) return false;
+    if (color < 0) color = 0;
+    if (color >= kTrackColorCount) color = kTrackColorCount - 1;
+    track->color = color;
     markChanged();
     return true;
 }

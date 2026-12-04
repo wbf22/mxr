@@ -92,6 +92,10 @@ public:
     // missing or already has that name.
     bool setTrackName(TrackId id, std::string name);
 
+    // Sets a track's palette color index. Returns false if the track is missing
+    // or already has that color.
+    bool setTrackColor(TrackId id, int color);
+
     // Removes all tracks/parameters and resets transport. Used when loading.
     void clear();
 

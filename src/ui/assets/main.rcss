@@ -240,9 +240,23 @@ button.primary:hover {
 .track-header {
 	flex: 0 0 170dp;
 	box-sizing: border-box;
+	position: relative;
 	overflow: hidden;
 	background: #1b1d27;
 	border-bottom: 1dp #23262f;
+}
+
+.track-color {
+	position: absolute;
+	left: 0;
+	top: 0;
+	bottom: 0;
+	width: 6dp;
+	border-right: 1dp #23262f;
+}
+
+.track-color:hover {
+	width: 9dp;
 }
 
 .track-header.selected {
@@ -438,8 +452,8 @@ button.primary:hover {
 	top: 8dp;
 	height: 48dp;
 	box-sizing: border-box;
-	background: #334a9e;
-	border: 1dp #4a68c8;
+	background: var(--clip-bg, #334a9e);
+	border: 1dp var(--clip-border, #4a68c8);
 	color: #f2f4ff;
 	font-size: 13dp;
 	padding-left: 8dp;
@@ -467,25 +481,11 @@ button.primary:hover {
 }
 
 .clip:hover {
-	background: #3d57b0;
+	background: var(--clip-bg-hover, #3d57b0);
 }
 
 .clip.selected {
-	background: #4a68c8;
-	border: 2dp #ffd166;
-}
-
-.clip.midi {
-	background: #2f7a5e;
-	border: 1dp #46b184;
-}
-
-.clip.midi:hover {
-	background: #38916f;
-}
-
-.clip.midi.selected {
-	background: #46b184;
+	background: var(--clip-bg-selected, #4a68c8);
 	border: 2dp #ffd166;
 }
 
@@ -551,6 +551,25 @@ button.primary:hover {
 .ctx-item:hover {
 	background: #3a5bd0;
 	color: #ffffff;
+}
+
+#context-menu.color-menu {
+	min-width: 0;
+	width: auto;
+	padding: 4dp;
+	white-space: nowrap;
+}
+
+.ctx-color {
+	display: inline-block;
+	width: 24dp;
+	height: 24dp;
+	margin: 3dp;
+	border: 2dp #1b1d27;
+}
+
+.ctx-color:hover {
+	border: 2dp #ffffff;
 }
 
 #piano-roll {

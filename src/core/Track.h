@@ -48,10 +48,14 @@ struct PluginSlot {
 struct Track {
     TrackId id = 0;
     std::string name;
+    // Index into the UI's ROYGBIV track palette. 0..kTrackColorCount-1.
+    int color = 0;
     ParamId volumeParam = kInvalidParamId;
     std::vector<Clip> clips;
     std::optional<PluginSlot> instrument;
     std::vector<PluginSlot> inserts;
 };
+
+inline constexpr int kTrackColorCount = 7;
 
 } // namespace mxr

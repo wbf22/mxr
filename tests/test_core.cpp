@@ -25,6 +25,7 @@
 #include "core/commands/SetParamCommand.h"
 #include "core/commands/SetTempoCommand.h"
 #include "core/commands/SetTimeSignatureCommand.h"
+#include "core/commands/SetTrackColorCommand.h"
 #include "core/commands/SetTrackNameCommand.h"
 #include "engine/AudioAsset.h"
 
@@ -455,6 +456,32 @@ TEST_CASE("renaming a track is undoable and redoable") {
     CHECK(project.findTrack(id)->name == "Drums");
 
     CHECK(project.setTrackName(id, "Drums") == false);
+}
+
+TEST_CASE("changing a track color is undoable and redoable") {
+    Project project;
+    UndoStack undo(project);
+    const TrackId id = project.tracks().front().id;
+    const int original = project.findTrack(id)->color;
+
+    const int next = (original + 1) % kTrackColorCount;
+    undo.perform(std::make_unique<SetTrackColorCommand>(id, next));
+    CHECK(project.findTrack(id)->color == next);
+
+    undo.undo();
+    CHECK(project.findTrack(id)->color == original);
+
+    undo.redo();
+    CHECK(project.findTrack(id)->color == next);
+
+    CHECK(project.setTrackColor(id, next) == false);
+}
+
+TEST_CASE("new tracks cycle through the color palette") {
+    Project project;
+    const int first = project.tracks().front().color;
+    const TrackId second = project.addTrack("Track 2");
+    CHECK(project.findTrack(second)->color == (first + 1) % kTrackColorCount);
 }
 
 TEST_CASE("removing a track is undoable and restores its position") {

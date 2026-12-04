@@ -176,6 +176,7 @@ private:
     static double gridBeatsForLabel(const Rml::String& label);
     void showContextMenu(float x, float y,
                          const std::vector<std::pair<Rml::String, Rml::String>>& items);
+    void showColorMenu(float x, float y, TrackId track_id);
     void hideContextMenu();
 
     static bool parseClipId(const Rml::String& element_id, TrackId& track_id, ClipId& clip_id);

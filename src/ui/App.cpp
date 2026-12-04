@@ -39,6 +39,7 @@
 #include "core/commands/SetParamCommand.h"
 #include "core/commands/SetTempoCommand.h"
 #include "core/commands/SetTimeSignatureCommand.h"
+#include "core/commands/SetTrackColorCommand.h"
 #include "core/commands/SetTrackNameCommand.h"
 #include "engine/Engine.h"
 #include "engine/ExportAudio.h"
@@ -59,6 +60,30 @@ constexpr double kSnapBeats = 0.25;
 constexpr int kPrLowNote = 24;   // C1
 constexpr int kPrHighNote = 96;  // C7
 constexpr int kPrRows = kPrHighNote - kPrLowNote + 1;
+
+// ROYGBIV track palette. `border` accents the swatch and clip edge; `hover` and
+// `selected` are the lighter fills used when a clip is hovered/picked.
+struct TrackColorShade {
+    const char* base;
+    const char* border;
+    const char* hover;
+    const char* selected;
+};
+
+const TrackColorShade kTrackColors[kTrackColorCount] = {
+    {"#c0392b", "#e05a4a", "#cf4a3a", "#e15b4b"}, // red
+    {"#d2691e", "#e8894a", "#e07a2e", "#e98a4a"}, // orange
+    {"#c9a227", "#e0bc3a", "#d6b02f", "#e6c34a"}, // yellow
+    {"#2f9e44", "#40c057", "#37ad4c", "#48c95a"}, // green
+    {"#1c7ed6", "#4dabf7", "#2a8ce0", "#4dabf7"}, // blue
+    {"#5f3dc4", "#7c5cd6", "#6f4bd0", "#7c5cd6"}, // indigo
+    {"#9c36b5", "#c05ce0", "#ad44c6", "#c05ce0"}, // violet
+};
+
+const TrackColorShade& trackColorShade(int index) {
+    if (index < 0 || index >= kTrackColorCount) index = 0;
+    return kTrackColors[index];
+}
 
 bool isBlackKey(int pitch) {
     switch (((pitch % 12) + 12) % 12) {
@@ -865,6 +890,11 @@ void App::rebuildTimeline() {
             if (isClipSelected(track.id, clip.id)) {
                 element->SetClass("selected", true);
             }
+            const TrackColorShade& shade = trackColorShade(track.color);
+            element->SetProperty("--clip-bg", shade.base);
+            element->SetProperty("--clip-border", shade.border);
+            element->SetProperty("--clip-bg-hover", shade.hover);
+            element->SetProperty("--clip-bg-selected", shade.selected);
             element->SetId(makeClipId(track.id, clip.id));
             element->SetProperty("left", px(beatToX(clip.startBeats)));
             element->SetProperty(
@@ -933,6 +963,17 @@ Rml::ElementPtr App::buildTrackHeader(const Track& track, bool is_master) {
         selectedHeader_ = header.get();
     }
     header->AddEventListener("mousedown", this);
+
+    if (!is_master) {
+        Rml::ElementPtr color = document_->CreateElement("div");
+        color->SetClass("track-color", true);
+        color->SetId("trackcolor:" + std::to_string(track.id));
+        const TrackColorShade& shade = trackColorShade(track.color);
+        color->SetProperty("background", shade.base);
+        color->SetProperty("border-color", shade.border);
+        color->AddEventListener("mousedown", this);
+        header->AppendChild(std::move(color));
+    }
 
     Rml::ElementPtr top = document_->CreateElement("div");
     top->SetClass("track-top", true);
@@ -2095,12 +2136,30 @@ void App::duplicateSelectedClips() {
 void App::showContextMenu(float x, float y,
                           const std::vector<std::pair<Rml::String, Rml::String>>& items) {
     if (!contextMenu_) return;
+    contextMenu_->SetClass("color-menu", false);
     contextMenu_->SetInnerRML("");
     for (const auto& item : items) {
         Rml::ElementPtr entry = document_->CreateElement("div");
         entry->SetClass("ctx-item", true);
         entry->SetId(item.first);
         entry->SetInnerRML(item.second);
+        entry->AddEventListener("mouseup", this);
+        contextMenu_->AppendChild(std::move(entry));
+    }
+    contextMenu_->SetProperty("left", px(x));
+    contextMenu_->SetProperty("top", px(y));
+    contextMenu_->SetClass("hidden", false);
+}
+
+void App::showColorMenu(float x, float y, TrackId track_id) {
+    if (!contextMenu_) return;
+    contextMenu_->SetClass("color-menu", true);
+    contextMenu_->SetInnerRML("");
+    for (int i = 0; i < kTrackColorCount; ++i) {
+        Rml::ElementPtr entry = document_->CreateElement("div");
+        entry->SetClass("ctx-color", true);
+        entry->SetId("ctx:color:" + std::to_string(track_id) + ":" + std::to_string(i));
+        entry->SetProperty("background", kTrackColors[i].base);
         entry->AddEventListener("mouseup", this);
         contextMenu_->AppendChild(std::move(entry));
     }
@@ -3144,6 +3203,14 @@ void App::ProcessEvent(Rml::Event& event) {
             } catch (...) {
             }
             event.StopPropagation();
+        } else if (id.rfind("trackcolor:", 0) == 0) {
+            try {
+                const TrackId trackId = std::stoull(id.substr(11));
+                selectTrack(trackId);
+                showColorMenu(mouse_x, mouse_y, trackId);
+            } catch (...) {
+            }
+            event.StopPropagation();
         } else if (id.rfind("key:", 0) == 0) {
             try {
                 keyboardNoteOn(std::stoi(id.substr(4)));
@@ -3273,6 +3340,23 @@ void App::ProcessEvent(Rml::Event& event) {
         }
         if (id == "ctx:removetrack") {
             removeTrack(contextTrack_);
+            hideContextMenu();
+            event.StopPropagation();
+            return;
+        }
+        if (id.rfind("ctx:color:", 0) == 0) {
+            const std::size_t separator = id.find(':', 10);
+            if (separator != Rml::String::npos) {
+                try {
+                    const TrackId trackId = std::stoull(id.substr(10, separator - 10));
+                    const int color = std::stoi(id.substr(separator + 1));
+                    const Track* track = project_.findTrack(trackId);
+                    if (track && track->color != color) {
+                        undo_.perform(std::make_unique<SetTrackColorCommand>(trackId, color));
+                    }
+                } catch (...) {
+                }
+            }
             hideContextMenu();
             event.StopPropagation();
             return;
