@@ -55,7 +55,7 @@ div {
 }
 
 .midi-select {
-	width: 180dp;
+	width: 140dp;
 }
 
 input {
@@ -103,7 +103,7 @@ select selectvalue {
 }
 
 .midi-select selectvalue {
-	width: 142dp;
+	width: 102dp;
 }
 
 select selectarrow {
@@ -157,6 +157,19 @@ button.primary {
 
 button.primary:hover {
 	background: #4a6be0;
+}
+
+/* Topbar action buttons need a little more room for their labels. */
+#topbar > button {
+	padding: 7dp 16dp;
+	font-size: 15dp;
+}
+
+/* Play/pause: roughly three-quarters the default primary button size. */
+#topbar > button.primary {
+	width: 60dp;
+	padding: 4dp 8dp;
+	font-size: 13dp;
 }
 
 #metronome-btn.active {
@@ -454,7 +467,7 @@ button.primary:hover {
 	box-sizing: border-box;
 	background: var(--clip-bg, #334a9e);
 	border: 1dp var(--clip-border, #4a68c8);
-	color: #f2f4ff;
+	color: var(--clip-text, #f2f4ff);
 	font-size: 13dp;
 	padding-left: 8dp;
 	padding-top: 6dp;

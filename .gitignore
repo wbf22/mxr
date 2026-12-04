@@ -11,4 +11,5 @@ cmake-build-*/
 
 
 tests/saves/
+tests/test_save/
 .ai_data_config

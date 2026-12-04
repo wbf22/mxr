@@ -56,6 +56,6 @@ struct Track {
     std::vector<PluginSlot> inserts;
 };
 
-inline constexpr int kTrackColorCount = 7;
+inline constexpr int kTrackColorCount = 12;
 
 } // namespace mxr

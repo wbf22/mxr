@@ -62,23 +62,30 @@ constexpr int kPrLowNote = 24;   // C1
 constexpr int kPrHighNote = 96;  // C7
 constexpr int kPrRows = kPrHighNote - kPrLowNote + 1;
 
-// ROYGBIV track palette. `border` accents the swatch and clip edge; `hover` and
-// `selected` are the lighter fills used when a clip is hovered/picked.
+// ROYGBIV plus neutral tones. `border` accents the swatch and clip edge;
+// `hover`/`selected` are lighter fills; `text` keeps the clip label legible on
+// light colors.
 struct TrackColorShade {
     const char* base;
     const char* border;
     const char* hover;
     const char* selected;
+    const char* text;
 };
 
 const TrackColorShade kTrackColors[kTrackColorCount] = {
-    {"#c0392b", "#e05a4a", "#cf4a3a", "#e15b4b"}, // red
-    {"#d2691e", "#e8894a", "#e07a2e", "#e98a4a"}, // orange
-    {"#c9a227", "#e0bc3a", "#d6b02f", "#e6c34a"}, // yellow
-    {"#2f9e44", "#40c057", "#37ad4c", "#48c95a"}, // green
-    {"#1c7ed6", "#4dabf7", "#2a8ce0", "#4dabf7"}, // blue
-    {"#5f3dc4", "#7c5cd6", "#6f4bd0", "#7c5cd6"}, // indigo
-    {"#9c36b5", "#c05ce0", "#ad44c6", "#c05ce0"}, // violet
+    {"#c0392b", "#e05a4a", "#cf4a3a", "#e15b4b", "#ffffff"}, // red
+    {"#d2691e", "#e8894a", "#e07a2e", "#e98a4a", "#ffffff"}, // orange
+    {"#c9a227", "#e0bc3a", "#d6b02f", "#e6c34a", "#2a2410"}, // yellow
+    {"#2f9e44", "#40c057", "#37ad4c", "#48c95a", "#ffffff"}, // green
+    {"#1c7ed6", "#4dabf7", "#2a8ce0", "#4dabf7", "#ffffff"}, // blue
+    {"#5f3dc4", "#7c5cd6", "#6f4bd0", "#7c5cd6", "#ffffff"}, // indigo
+    {"#9c36b5", "#c05ce0", "#ad44c6", "#c05ce0", "#ffffff"}, // violet
+    {"#8b5a2b", "#a9713a", "#9c6733", "#b07a42", "#ffffff"}, // brown
+    {"#d2b48c", "#e6cfa8", "#dcbf9a", "#e8d5b4", "#3a2f1f"}, // tan
+    {"#ececf2", "#ffffff", "#f6f6fa", "#ffffff", "#2a2a30"}, // white
+    {"#7a7f8a", "#9aa0ad", "#888d98", "#9aa0ad", "#14161c"}, // grey
+    {"#23242c", "#454b63", "#2e3040", "#3a3d4d", "#ffffff"}, // black
 };
 
 const TrackColorShade& trackColorShade(int index) {
@@ -221,6 +228,11 @@ bool App::init() {
         float contentScale = 1.0f;
         glfwGetWindowContentScale(window, &contentScale, nullptr);
         if (contentScale > 0.0f) uiScale_ = contentScale;
+
+        // Open filling the monitor's work area. The backend applies the real
+        // framebuffer size to the context on the first frame, so this takes
+        // effect without a hardcoded size.
+        glfwMaximizeWindow(window);
     }
     pixelsPerSecond_ = 80.0 * uiScale_;
     prRowHeight_ = 15.0 * uiScale_;
@@ -948,6 +960,7 @@ void App::rebuildTimeline() {
             element->SetProperty("--clip-border", shade.border);
             element->SetProperty("--clip-bg-hover", shade.hover);
             element->SetProperty("--clip-bg-selected", shade.selected);
+            element->SetProperty("--clip-text", shade.text);
             element->SetId(makeClipId(track.id, clip.id));
             element->SetProperty("left", px(beatToX(clip.startBeats)));
             element->SetProperty(
