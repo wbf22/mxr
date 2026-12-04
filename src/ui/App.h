@@ -172,6 +172,9 @@ private:
     void refreshNoteSelection();
     void quantizeNotes();
     void deleteSelectedNotes();
+    void copySelection();
+    void pasteClipboard();
+    void saveProjectToChosen();
     void applyGridDivision(const Rml::String& label);
     static double gridBeatsForLabel(const Rml::String& label);
     void showContextMenu(float x, float y,
@@ -267,6 +270,8 @@ private:
     TrackId selectedTrack_ = 0;
     ClipId selectedClip_ = 0;
     std::set<ClipId> selectedClips_;
+    // Keys currently held, used to suppress auto-repeat of global shortcuts.
+    std::set<int> keysDown_;
     TrackId contextTrack_ = 0;
     std::vector<PluginInfo> scannedPlugins_;
 
@@ -304,6 +309,13 @@ private:
 
     Rml::Element* exportDialog_ = nullptr;
     std::string exportPath_;
+    // Directory last saved to / opened from; Ctrl+S reuses it without prompting.
+    std::string projectPath_;
+
+    // Copy/paste buffers. MIDI notes are stored with startBeats relative to the
+    // earliest copied note; clips likewise relative to the earliest clip start.
+    std::vector<MidiNote> noteClipboard_;
+    std::vector<Clip> clipClipboard_;
 
     Rml::Element* contextMenu_ = nullptr;
     Rml::Element* keyboardWindow_ = nullptr;

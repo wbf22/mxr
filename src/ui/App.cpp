@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <limits>
 #include <map>
 #include <memory>
 #include <optional>
@@ -307,15 +308,7 @@ bool App::init() {
         });
     constructor.BindEventCallback(
         "save_project", [this](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
-            const std::string directory = pickFolder();
-            if (directory.empty()) return;
-            project_.transport().playing.store(false);
-            std::string error;
-            if (!saveProject(project_, engine_, directory, &error)) {
-                std::printf("mxr: save failed: %s\n", error.c_str());
-            } else {
-                std::printf("mxr: saved to %s\n", directory.c_str());
-            }
+            saveProjectToChosen();
         });
     constructor.BindEventCallback(
         "open_project", [this](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
@@ -327,6 +320,7 @@ bool App::init() {
                 std::printf("mxr: load failed: %s\n", error.c_str());
                 return;
             }
+            projectPath_ = directory;
             undo_.clear();
             selectedTrack_ = project_.tracks().empty() ? 0 : project_.tracks().front().id;
             selectedClip_ = 0;
@@ -422,6 +416,7 @@ bool App::init() {
     event_root->AddEventListener("mousemove", this);
     event_root->AddEventListener("mouseup", this);
     event_root->AddEventListener("keydown", this);
+    event_root->AddEventListener("keyup", this);
 
     buildRulerTicks();
     rebuildTimeline();
@@ -468,19 +463,77 @@ bool App::keyDownCallback(Rml::Context* /*context*/, Rml::Input::KeyIdentifier k
     if (!instance_ || !priority) return true;
 
     const bool ctrl = (key_modifier & Rml::Input::KM_CTRL) != 0;
+    const bool shift = (key_modifier & Rml::Input::KM_SHIFT) != 0;
     bool cmd = false;
     if (GLFWwindow* window = glfwGetCurrentContext()) {
         cmd = glfwGetKey(window, GLFW_KEY_LEFT_SUPER) == GLFW_PRESS ||
               glfwGetKey(window, GLFW_KEY_RIGHT_SUPER) == GLFW_PRESS;
     }
+    const bool mod = ctrl || cmd;
+    App* self = instance_;
 
-    if ((ctrl || cmd) && key == Rml::Input::KI_Z) {
-        if ((key_modifier & Rml::Input::KM_SHIFT) != 0) {
-            instance_->undo_.redo();
+    if (mod && key == Rml::Input::KI_S) {
+        self->saveProjectToChosen();
+        return false;
+    }
+    if (mod && key == Rml::Input::KI_Z) {
+        if (shift) {
+            self->undo_.redo();
         } else {
-            instance_->undo_.undo();
+            self->undo_.undo();
         }
-        return false; // consumed, don't pass to the context
+        return false;
+    }
+
+    // Leave everything below to a focused text field so typing/editing works.
+    Rml::Element* focused = self->context_ ? self->context_->GetFocusElement() : nullptr;
+    if (focused && focused->GetTagName() == "input") return true;
+
+    // Auto-repeat delivers repeated key-downs for a held key; act only on the
+    // first one. `keyup` (handled in ProcessEvent) clears the flag.
+    const int keyId = static_cast<int>(key);
+    const bool alreadyDown = self->keysDown_.count(keyId) > 0;
+    auto claim = [&]() { self->keysDown_.insert(keyId); };
+
+    if (mod && key == Rml::Input::KI_C) {
+        if (!alreadyDown) {
+            self->copySelection();
+            claim();
+        }
+        return false;
+    }
+    if (mod && key == Rml::Input::KI_V) {
+        if (!alreadyDown) {
+            self->pasteClipboard();
+            claim();
+        }
+        return false;
+    }
+    if (key == Rml::Input::KI_SPACE) {
+        if (!alreadyDown) {
+            Transport& t = self->project_.transport();
+            t.playing.store(!t.playing.load());
+            claim();
+        }
+        return false;
+    }
+    if (shift && key == Rml::Input::KI_D) {
+        if (!alreadyDown) {
+            self->duplicateSelectedClips();
+            claim();
+        }
+        return false;
+    }
+    if (key == Rml::Input::KI_DELETE || key == Rml::Input::KI_BACK) {
+        if (!alreadyDown) {
+            if (!self->selectedNotes_.empty() && self->pianoClip_ != 0) {
+                self->deleteSelectedNotes();
+            } else {
+                self->removeSelectedClip();
+            }
+            claim();
+        }
+        return false;
     }
     return true;
 }
@@ -1740,6 +1793,119 @@ void App::deleteSelectedNotes() {
     }
     undo_.perform(std::move(compound));
     selectedNotes_.clear();
+}
+
+void App::copySelection() {
+    // Prefer the piano roll's note selection when it is active.
+    if (pianoClip_ != 0 && !selectedNotes_.empty()) {
+        const Clip* clip = project_.findClip(pianoTrack_, pianoClip_);
+        if (!clip) return;
+        double minStart = std::numeric_limits<double>::max();
+        for (const MidiNote& note : clip->notes) {
+            if (selectedNotes_.count(note.id)) minStart = std::min(minStart, note.startBeats);
+        }
+        if (minStart == std::numeric_limits<double>::max()) return;
+
+        noteClipboard_.clear();
+        for (const MidiNote& note : clip->notes) {
+            if (!selectedNotes_.count(note.id)) continue;
+            MidiNote copy = note;
+            copy.id = 0;
+            copy.startBeats -= minStart;
+            noteClipboard_.push_back(copy);
+        }
+        clipClipboard_.clear();
+        return;
+    }
+
+    const std::set<ClipId> ids = currentClipSelection();
+    if (ids.empty()) return;
+
+    std::vector<Clip> found;
+    double minStart = std::numeric_limits<double>::max();
+    for (const Track& track : project_.tracks()) {
+        for (const Clip& clip : track.clips) {
+            if (ids.count(clip.id) == 0) continue;
+            found.push_back(clip);
+            minStart = std::min(minStart, clip.startBeats);
+        }
+    }
+    if (found.empty()) return;
+
+    clipClipboard_.clear();
+    for (Clip& clip : found) {
+        clip.startBeats -= minStart;
+        for (MidiNote& note : clip.notes) note.id = 0;
+        clipClipboard_.push_back(std::move(clip));
+    }
+    noteClipboard_.clear();
+}
+
+void App::pasteClipboard() {
+    const double anchor = snap(project_.transport().positionBeats.load());
+
+    if (pianoClip_ != 0) {
+        if (noteClipboard_.empty()) return;
+        auto compound = std::make_unique<CompoundCommand>("Paste notes");
+        selectedNotes_.clear();
+        for (const MidiNote& src : noteClipboard_) {
+            MidiNote note = src;
+            note.id = project_.allocId();
+            note.startBeats += anchor;
+            selectedNotes_.insert(note.id);
+            compound->add(
+                std::make_unique<AddMidiNoteCommand>(pianoTrack_, pianoClip_, note, "Paste note"));
+        }
+        undo_.perform(std::move(compound));
+        refreshNoteSelection();
+        return;
+    }
+
+    if (clipClipboard_.empty()) return;
+
+    TrackId target = selectedTrack_;
+    if (target == kMasterTrackId || project_.findTrack(target) == nullptr) {
+        if (project_.tracks().empty()) return;
+        target = project_.tracks().front().id;
+    }
+    selectedTrack_ = target;
+
+    auto compound = std::make_unique<CompoundCommand>(clipClipboard_.size() > 1 ? "Paste clips"
+                                                                                : "Paste clip");
+    std::vector<AddClipCommand*> pasted;
+    for (const Clip& src : clipClipboard_) {
+        Clip copy = src;
+        copy.startBeats += anchor;
+        for (MidiNote& note : copy.notes) note.id = project_.allocId();
+        auto command = std::make_unique<AddClipCommand>(target, std::move(copy), "Paste clip");
+        pasted.push_back(command.get());
+        compound->add(std::move(command));
+    }
+    undo_.perform(std::move(compound));
+
+    selectedClips_.clear();
+    selectedClip_ = 0;
+    for (AddClipCommand* command : pasted) {
+        if (selectedClip_ == 0) selectedClip_ = command->clipId();
+        selectedClips_.insert(command->clipId());
+    }
+    refreshClipSelection();
+}
+
+void App::saveProjectToChosen() {
+    std::string directory = projectPath_;
+    if (directory.empty()) {
+        directory = pickFolder();
+        if (directory.empty()) return;
+    }
+    project_.transport().playing.store(false);
+    std::string error;
+    if (!saveProject(project_, engine_, directory, &error)) {
+        std::printf("mxr: save failed: %s\n", error.c_str());
+        return;
+    }
+    projectPath_ = directory;
+    std::printf("mxr: saved to %s\n", directory.c_str());
 }
 
 void App::quantizeNotes() {
@@ -3031,6 +3197,11 @@ void App::ProcessEvent(Rml::Event& event) {
             }
             event.StopPropagation();
         }
+        return;
+    }
+
+    if (type == "keyup") {
+        keysDown_.erase(event.GetParameter<int>("key_identifier", 0));
         return;
     }
 
