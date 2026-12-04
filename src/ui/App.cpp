@@ -3067,6 +3067,12 @@ void App::pollMidiInput() {
 void App::recordMidiEvent(const MidiEvent& event) {
     if (!recording_ || countInActive_ || recordingAudio_ || recordingTrack_ == 0) return;
 
+    // Pitch bend and CC are live-only for now (not captured as notes).
+    if (event.type == MidiEvent::Type::PitchBend ||
+        event.type == MidiEvent::Type::ControlChange) {
+        return;
+    }
+
     const double beat = project_.transport().positionBeats.load();
     if (event.type == MidiEvent::Type::NoteOn && event.velocity > 0.0f) {
         activeNotes_[event.pitch] = {beat, event.velocity};

@@ -16,12 +16,16 @@ struct ProcessContext {
 };
 
 struct MidiEvent {
-    enum class Type { NoteOn, NoteOff };
+    enum class Type { NoteOn, NoteOff, PitchBend, ControlChange };
 
     Type type = Type::NoteOn;
     int channel = 0;
     int pitch = 60;
     float velocity = 1.0f;
+    // ControlChange: `controller` is the CC number, `value` the 7-bit value.
+    // PitchBend: `value` is the 14-bit bend (0..16383, center 8192).
+    int controller = 0;
+    int value = 0;
     int sampleOffset = 0;
 };
 

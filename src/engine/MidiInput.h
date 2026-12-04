@@ -21,8 +21,9 @@ struct MidiDeviceInfo {
 };
 
 // Receives MIDI from OS-exposed input sources (CoreMIDI on macOS, raw ALSA on
-// Linux) and forwards note messages to a callback. The callback runs on the
-// MIDI/OS thread, so it must be real-time safe (no allocation or locking).
+// Linux) and forwards note, pitch-bend and control-change messages to a
+// callback. The callback runs on the MIDI/OS thread, so it must be real-time
+// safe (no allocation or locking).
 class MidiInput {
 public:
     using Callback = std::function<void(const MidiEvent&)>;

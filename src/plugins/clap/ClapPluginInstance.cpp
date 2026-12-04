@@ -195,6 +195,32 @@ public:
             const MidiEvent& src = events[i];
             const std::uint32_t time =
                 static_cast<std::uint32_t>(std::clamp(src.sampleOffset, 0, static_cast<int>(maxBlock_)));
+            const std::uint32_t index = pendingEventCount_;
+
+            // CC and pitch bend always travel as raw MIDI (the CLAP note dialect
+            // has no native equivalent).
+            if (src.type == MidiEvent::Type::ControlChange ||
+                src.type == MidiEvent::Type::PitchBend) {
+                clap_event_midi_t event{};
+                event.header.size = sizeof(clap_event_midi_t);
+                event.header.time = time;
+                event.header.space_id = CLAP_CORE_EVENT_SPACE_ID;
+                event.header.type = CLAP_EVENT_MIDI;
+                event.port_index = 0;
+                if (src.type == MidiEvent::Type::ControlChange) {
+                    event.data[0] = static_cast<std::uint8_t>(0xB0 | (src.channel & 0x0f));
+                    event.data[1] = static_cast<std::uint8_t>(src.controller & 0x7f);
+                    event.data[2] = static_cast<std::uint8_t>(src.value & 0x7f);
+                } else {
+                    event.data[0] = static_cast<std::uint8_t>(0xE0 | (src.channel & 0x0f));
+                    event.data[1] = static_cast<std::uint8_t>(src.value & 0x7f);        // LSB
+                    event.data[2] = static_cast<std::uint8_t>((src.value >> 7) & 0x7f); // MSB
+                }
+                midiEvents_[index] = event;
+                eventKind_[index] = 1;
+                pendingEventCount_ = index + 1;
+                continue;
+            }
 
             if (noteDialectClap_) {
                 clap_event_note_t event{};
@@ -209,7 +235,8 @@ public:
                 event.channel = static_cast<std::int16_t>(src.channel);
                 event.key = static_cast<std::int16_t>(src.pitch);
                 event.velocity = src.velocity;
-                noteEvents_[pendingEventCount_++] = event;
+                noteEvents_[index] = event;
+                eventKind_[index] = 0;
             } else {
                 clap_event_midi_t event{};
                 event.header.size = sizeof(clap_event_midi_t);
@@ -222,8 +249,10 @@ public:
                 event.data[1] = static_cast<std::uint8_t>(src.pitch & 0x7f);
                 event.data[2] = static_cast<std::uint8_t>(
                     std::clamp(static_cast<int>(std::lround(src.velocity * 127.0f)), 0, 127));
-                midiEvents_[pendingEventCount_++] = event;
+                midiEvents_[index] = event;
+                eventKind_[index] = 1;
             }
+            pendingEventCount_ = index + 1;
         }
     }
 
@@ -524,7 +553,7 @@ private:
                                                                std::uint32_t index) {
         auto* self = static_cast<ClapInstance*>(list->ctx);
         if (index >= self->pendingEventCount_) return nullptr;
-        if (self->noteDialectClap_) return &self->noteEvents_[index].header;
+        if (self->eventKind_[index] == 0) return &self->noteEvents_[index].header;
         return &self->midiEvents_[index].header;
     }
     static bool CLAP_ABI outputEventsPush(const clap_output_events_t*, const clap_event_header_t*) {
@@ -572,6 +601,7 @@ private:
     clap_event_transport_t transport_{};
     clap_event_note_t noteEvents_[kMaxEvents] = {};
     clap_event_midi_t midiEvents_[kMaxEvents] = {};
+    std::uint8_t eventKind_[kMaxEvents] = {};  // 0 = noteEvents_, 1 = midiEvents_
     std::uint32_t pendingEventCount_ = 0;
     clap_input_events_t inEvents_{};
     clap_output_events_t outEvents_{};

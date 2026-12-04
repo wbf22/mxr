@@ -19,6 +19,7 @@
 #include "pluginterfaces/vst/ivstcomponent.h"
 #include "pluginterfaces/vst/ivsteditcontroller.h"
 #include "pluginterfaces/vst/ivstmessage.h"
+#include "pluginterfaces/vst/ivstmidicontrollers.h"
 #include "pluginterfaces/vst/ivstprocesscontext.h"
 #include "public.sdk/source/vst/hosting/connectionproxy.h"
 #include "public.sdk/source/vst/hosting/eventlist.h"
@@ -279,13 +280,28 @@ public:
                 event.noteOn.noteId = -1;
                 event.noteOn.length = 0;
                 event.noteOn.tuning = 0.0f;
-            } else {
+            } else if (src.type == MidiEvent::Type::NoteOff) {
                 event.type = vst::Event::kNoteOffEvent;
                 event.noteOff.channel = static_cast<st::int16>(src.channel);
                 event.noteOff.pitch = static_cast<st::int16>(src.pitch);
                 event.noteOff.velocity = src.velocity;
                 event.noteOff.noteId = -1;
                 event.noteOff.tuning = 0.0f;
+            } else if (src.type == MidiEvent::Type::ControlChange) {
+                // VST3 has no native CC input, so legacy MIDI CC events carry it.
+                event.type = vst::Event::kLegacyMIDICCOutEvent;
+                event.midiCCOut.controlNumber = static_cast<st::uint8>(src.controller & 0xFF);
+                event.midiCCOut.channel = static_cast<st::int8>(src.channel);
+                event.midiCCOut.value = static_cast<st::int8>(src.value & 0x7F);
+                event.midiCCOut.value2 = 0;
+            } else if (src.type == MidiEvent::Type::PitchBend) {
+                event.type = vst::Event::kLegacyMIDICCOutEvent;
+                event.midiCCOut.controlNumber = static_cast<st::uint8>(vst::kPitchBend);
+                event.midiCCOut.channel = static_cast<st::int8>(src.channel);
+                event.midiCCOut.value = static_cast<st::int8>(src.value & 0x7F);       // LSB
+                event.midiCCOut.value2 = static_cast<st::int8>((src.value >> 7) & 0x7F); // MSB
+            } else {
+                continue;
             }
             inputEvents_.addEvent(event);
         }

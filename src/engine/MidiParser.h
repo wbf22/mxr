@@ -7,10 +7,10 @@
 
 namespace mxr {
 
-// Decodes a chunk of a raw MIDI byte stream into note events, honoring running
-// status. `runningStatus` is carried across calls (initialize to 0 and keep it
-// alive for the lifetime of the connection). System (0xF0) messages and any
-// non-note channel messages are dropped.
+// Decodes a chunk of a raw MIDI byte stream into note, pitch-bend and
+// control-change events, honoring running status. `runningStatus` is carried
+// across calls (initialize to 0 and keep it alive for the lifetime of the
+// connection). System (0xF0) messages are dropped.
 inline void parseMidiBytes(int& runningStatus, const std::uint8_t* data, int length,
                            const std::function<void(const MidiEvent&)>& callback) {
     int index = 0;
@@ -46,6 +46,13 @@ inline void parseMidiBytes(int& runningStatus, const std::uint8_t* data, int len
             event.type = MidiEvent::Type::NoteOff;
             event.pitch = d1;
             event.velocity = 0.0f;
+        } else if (command == 0xB0) {
+            event.type = MidiEvent::Type::ControlChange;
+            event.controller = d1;
+            event.value = d2;
+        } else if (command == 0xE0) {
+            event.type = MidiEvent::Type::PitchBend;
+            event.value = d1 | (d2 << 7); // LSB then MSB
         } else {
             continue;
         }
