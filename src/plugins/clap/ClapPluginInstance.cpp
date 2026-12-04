@@ -2,13 +2,19 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <thread>
 #include <vector>
 
+#ifndef _WIN32
+#include <poll.h>
+#endif
+
 #include "engine/AudioNode.h"
+#include "plugins/clap/ClapEditor.h"
 #include "plugins/clap/ClapModule.h"
 
 namespace mxr {
@@ -58,6 +64,10 @@ std::int64_t CLAP_ABI istreamRead(const clap_istream_t* stream, void* buffer, st
 class ClapInstance : public AudioNode {
 public:
     ~ClapInstance() override {
+        if (editor_) {
+            destroyClapEditor(editor_);
+            editor_ = nullptr;
+        }
         if (plugin_) {
             if (processing_) plugin_->stop_processing(plugin_);
             if (active_) plugin_->deactivate(plugin_);
@@ -99,6 +109,12 @@ public:
             plugin_->get_extension(plugin_, CLAP_EXT_NOTE_PORTS));
         state_ = static_cast<const clap_plugin_state_t*>(
             plugin_->get_extension(plugin_, CLAP_EXT_STATE));
+        gui_ = static_cast<const clap_plugin_gui_t*>(
+            plugin_->get_extension(plugin_, CLAP_EXT_GUI));
+        fdSupport_ = static_cast<const clap_plugin_posix_fd_support_t*>(
+            plugin_->get_extension(plugin_, CLAP_EXT_POSIX_FD_SUPPORT));
+        timerSupport_ = static_cast<const clap_plugin_timer_support_t*>(
+            plugin_->get_extension(plugin_, CLAP_EXT_TIMER_SUPPORT));
 
         if (notePorts_) {
             const std::uint32_t noteInputs = notePorts_->count(plugin_, true);
@@ -299,10 +315,39 @@ public:
         }
     }
 
+    bool hasEditor() const override { return gui_ != nullptr && clapEditorAvailable(); }
+
+    bool openEditor() override {
+        if (!gui_ || !plugin_) return false;
+        if (!editor_) editor_ = createClapEditor(plugin_, gui_);
+        if (!editor_) return false;
+        if (!showClapEditor(editor_)) {
+            destroyClapEditor(editor_);
+            editor_ = nullptr;
+            return false;
+        }
+        return true;
+    }
+
+    void closeEditor() override {
+        if (editor_) hideClapEditor(editor_);
+    }
+
+    bool isEditorOpen() const override { return editor_ && isClapEditorVisible(editor_); }
+
     void tickEditor() override {
+        pollClapEditorEvents();
         if (callbackRequested_.exchange(false) && plugin_) {
             plugin_->on_main_thread(plugin_);
         }
+        serviceFds();
+        serviceTimers();
+        if (!editor_) return;
+        if (hasPendingResize_.exchange(false)) {
+            resizeClapEditorParent(editor_, pendingResizeWidth_.load(), pendingResizeHeight_.load());
+        }
+        if (pendingShow_.exchange(false)) showClapEditor(editor_);
+        if (pendingHide_.exchange(false)) hideClapEditor(editor_);
     }
 
     bool getState(std::vector<std::uint8_t>& out) const override {
@@ -326,6 +371,42 @@ public:
     }
 
 private:
+    void serviceFds() {
+#ifndef _WIN32
+        if (!fdSupport_ || !fdSupport_->on_fd || fds_.empty()) return;
+        const std::vector<FdEntry> fds = fds_;
+        for (const FdEntry& entry : fds) {
+            pollfd p{entry.fd, 0, 0};
+            if (entry.flags & CLAP_POSIX_FD_READ) p.events |= POLLIN;
+            if (entry.flags & CLAP_POSIX_FD_WRITE) p.events |= POLLOUT;
+            if (p.events == 0) continue;
+            if (::poll(&p, 1, 0) <= 0) continue;
+            std::uint32_t out = 0;
+            if (p.revents & POLLIN) out |= CLAP_POSIX_FD_READ;
+            if (p.revents & POLLOUT) out |= CLAP_POSIX_FD_WRITE;
+            if (p.revents & (POLLERR | POLLHUP | POLLNVAL)) out |= CLAP_POSIX_FD_ERROR;
+            if (out) fdSupport_->on_fd(plugin_, entry.fd, out);
+        }
+#endif
+    }
+
+    void serviceTimers() {
+        if (!timerSupport_ || !timerSupport_->on_timer || timers_.empty()) return;
+        const auto now = std::chrono::steady_clock::now();
+        std::vector<clap_id> due;
+        for (TimerEntry& timer : timers_) {
+            if (timer.next <= now) {
+                due.push_back(timer.id);
+                timer.next = now + std::chrono::milliseconds(timer.periodMs);
+            }
+        }
+        for (clap_id id : due) {
+            const bool alive = std::any_of(timers_.begin(), timers_.end(),
+                                           [id](const TimerEntry& t) { return t.id == id; });
+            if (alive) timerSupport_->on_timer(plugin_, id);
+        }
+    }
+
     static const void* CLAP_ABI hostGetExtension(const clap_host_t* host, const char* id) {
         if (!host || !id) return nullptr;
         if (std::strcmp(id, CLAP_EXT_LOG) == 0) return &hostLog_;
@@ -335,6 +416,9 @@ private:
         if (std::strcmp(id, CLAP_EXT_AUDIO_PORTS) == 0) return &hostAudioPorts_;
         if (std::strcmp(id, CLAP_EXT_NOTE_PORTS) == 0) return &hostNotePorts_;
         if (std::strcmp(id, CLAP_EXT_TAIL) == 0) return &hostTail_;
+        if (std::strcmp(id, CLAP_EXT_GUI) == 0) return &hostGui_;
+        if (std::strcmp(id, CLAP_EXT_POSIX_FD_SUPPORT) == 0) return &hostPosixFd_;
+        if (std::strcmp(id, CLAP_EXT_TIMER_SUPPORT) == 0) return &hostTimer_;
         return nullptr;
     }
 
@@ -364,6 +448,75 @@ private:
     }
     static void CLAP_ABI hostNotePortsRescan(const clap_host_t*, std::uint32_t) {}
 
+    static void CLAP_ABI hostGuiResizeHintsChanged(const clap_host_t*) {}
+    static bool CLAP_ABI hostGuiRequestResize(const clap_host_t* host, std::uint32_t width,
+                                              std::uint32_t height) {
+        auto* self = static_cast<ClapInstance*>(host->host_data);
+        self->pendingResizeWidth_.store(width);
+        self->pendingResizeHeight_.store(height);
+        self->hasPendingResize_.store(true);
+        return true;
+    }
+    static bool CLAP_ABI hostGuiRequestShow(const clap_host_t* host) {
+        static_cast<ClapInstance*>(host->host_data)->pendingShow_.store(true);
+        return true;
+    }
+    static bool CLAP_ABI hostGuiRequestHide(const clap_host_t* host) {
+        static_cast<ClapInstance*>(host->host_data)->pendingHide_.store(true);
+        return true;
+    }
+    static void CLAP_ABI hostGuiClosed(const clap_host_t* host, bool /*wasDestroyed*/) {
+        static_cast<ClapInstance*>(host->host_data)->pendingHide_.store(true);
+    }
+
+    static bool CLAP_ABI hostPosixFdRegister(const clap_host_t* host, int fd, std::uint32_t flags) {
+        auto* self = static_cast<ClapInstance*>(host->host_data);
+        for (FdEntry& entry : self->fds_) {
+            if (entry.fd == fd) {
+                entry.flags = flags;
+                return true;
+            }
+        }
+        self->fds_.push_back({fd, flags});
+        return true;
+    }
+    static bool CLAP_ABI hostPosixFdModify(const clap_host_t* host, int fd, std::uint32_t flags) {
+        auto* self = static_cast<ClapInstance*>(host->host_data);
+        for (FdEntry& entry : self->fds_) {
+            if (entry.fd == fd) {
+                entry.flags = flags;
+                return true;
+            }
+        }
+        return false;
+    }
+    static bool CLAP_ABI hostPosixFdUnregister(const clap_host_t* host, int fd) {
+        auto* self = static_cast<ClapInstance*>(host->host_data);
+        self->fds_.erase(std::remove_if(self->fds_.begin(), self->fds_.end(),
+                                        [fd](const FdEntry& e) { return e.fd == fd; }),
+                         self->fds_.end());
+        return true;
+    }
+
+    static bool CLAP_ABI hostTimerRegister(const clap_host_t* host, std::uint32_t periodMs,
+                                           clap_id* timerId) {
+        auto* self = static_cast<ClapInstance*>(host->host_data);
+        if (!timerId) return false;
+        const clap_id id = self->nextTimerId_++;
+        self->timers_.push_back(
+            {id, std::max<std::uint32_t>(1, periodMs),
+             std::chrono::steady_clock::now() + std::chrono::milliseconds(std::max<std::uint32_t>(1, periodMs))});
+        *timerId = id;
+        return true;
+    }
+    static bool CLAP_ABI hostTimerUnregister(const clap_host_t* host, clap_id timerId) {
+        auto* self = static_cast<ClapInstance*>(host->host_data);
+        self->timers_.erase(std::remove_if(self->timers_.begin(), self->timers_.end(),
+                                           [timerId](const TimerEntry& t) { return t.id == timerId; }),
+                            self->timers_.end());
+        return true;
+    }
+
     static std::uint32_t CLAP_ABI inputEventsSize(const clap_input_events_t* list) {
         return static_cast<ClapInstance*>(list->ctx)->pendingEventCount_;
     }
@@ -385,6 +538,9 @@ private:
     static const clap_host_audio_ports_t hostAudioPorts_;
     static const clap_host_note_ports_t hostNotePorts_;
     static const clap_host_tail_t hostTail_;
+    static const clap_host_gui_t hostGui_;
+    static const clap_host_posix_fd_support_t hostPosixFd_;
+    static const clap_host_timer_support_t hostTimer_;
 
     std::shared_ptr<ClapModule> module_;
     const clap_plugin_t* plugin_ = nullptr;
@@ -420,7 +576,30 @@ private:
     clap_input_events_t inEvents_{};
     clap_output_events_t outEvents_{};
 
+    const clap_plugin_gui_t* gui_ = nullptr;
+    const clap_plugin_posix_fd_support_t* fdSupport_ = nullptr;
+    const clap_plugin_timer_support_t* timerSupport_ = nullptr;
+    ClapEditor* editor_ = nullptr;
+
+    struct FdEntry {
+        int fd = -1;
+        std::uint32_t flags = 0;
+    };
+    struct TimerEntry {
+        clap_id id = 0;
+        std::uint32_t periodMs = 0;
+        std::chrono::steady_clock::time_point next;
+    };
+    std::vector<FdEntry> fds_;
+    std::vector<TimerEntry> timers_;
+    clap_id nextTimerId_ = 1;
+
     std::atomic<bool> callbackRequested_{false};
+    std::atomic<bool> hasPendingResize_{false};
+    std::atomic<std::uint32_t> pendingResizeWidth_{0};
+    std::atomic<std::uint32_t> pendingResizeHeight_{0};
+    std::atomic<bool> pendingShow_{false};
+    std::atomic<bool> pendingHide_{false};
 };
 
 const clap_host_log_t ClapInstance::hostLog_ = {&ClapInstance::hostLog};
@@ -433,6 +612,15 @@ const clap_host_audio_ports_t ClapInstance::hostAudioPorts_ = {
 const clap_host_note_ports_t ClapInstance::hostNotePorts_ = {
     &ClapInstance::hostNotePortsSupportedDialects, &ClapInstance::hostNotePortsRescan};
 const clap_host_tail_t ClapInstance::hostTail_ = {&ClapInstance::hostTailChanged};
+const clap_host_gui_t ClapInstance::hostGui_ = {
+    &ClapInstance::hostGuiResizeHintsChanged, &ClapInstance::hostGuiRequestResize,
+    &ClapInstance::hostGuiRequestShow, &ClapInstance::hostGuiRequestHide,
+    &ClapInstance::hostGuiClosed};
+const clap_host_posix_fd_support_t ClapInstance::hostPosixFd_ = {
+    &ClapInstance::hostPosixFdRegister, &ClapInstance::hostPosixFdModify,
+    &ClapInstance::hostPosixFdUnregister};
+const clap_host_timer_support_t ClapInstance::hostTimer_ = {
+    &ClapInstance::hostTimerRegister, &ClapInstance::hostTimerUnregister};
 
 } // namespace
 

@@ -439,6 +439,7 @@ bool App::init() {
 
     buildRulerTicks();
     rebuildTimeline();
+    if (!project_.tracks().empty()) selectTrack(project_.tracks().front().id);
     buildKeyboard();
     engine_.rebuildPlan(project_);
 
@@ -1024,6 +1025,21 @@ void App::rebuildTimeline() {
     refreshTimelineWidth();
     if (rows_) rows_->SetScrollTop(scrollTop);
 
+    // Keep a valid track selected: if the current selection no longer exists
+    // (deleted track, new/cleared project, undo), fall back to the first track.
+    if (selectedTrack_ != 0 && !project_.findTrack(selectedTrack_)) {
+        selectedTrack_ = project_.tracks().empty() ? 0 : project_.tracks().front().id;
+        selectedClip_ = 0;
+        selectedClips_.clear();
+    }
+    if (selectedTrack_ == 0 && !project_.tracks().empty()) {
+        selectedTrack_ = project_.tracks().front().id;
+    }
+    if (selectedTrack_ != 0) {
+        selectedHeader_ = document_->GetElementById(makeTrackId(selectedTrack_));
+        if (selectedHeader_) selectedHeader_->SetClass("selected", true);
+    }
+
     lastRevision_ = project_.revision();
 }
 
@@ -1567,6 +1583,7 @@ void App::addTrack() {
     const TrackId id = project_.allocId();
     const std::string name = "Track " + std::to_string(project_.tracks().size() + 1);
     undo_.perform(std::make_unique<AddTrackCommand>(id, name));
+    selectTrack(id);
 }
 
 void App::duplicateTrack(TrackId track_id) {

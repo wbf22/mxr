@@ -149,12 +149,25 @@ if(MXR_BUILD_PLUGINS)
   )
   FetchContent_MakeAvailable(clap)
 
+  if(APPLE)
+    set(_clap_editor_src src/plugins/clap/ClapEditorStub.cpp)
+  elseif(UNIX)
+    set(_clap_editor_src src/plugins/clap/ClapEditorLinux.cpp)
+  else()
+    set(_clap_editor_src src/plugins/clap/ClapEditorStub.cpp)
+  endif()
+
   add_library(mxr_clap STATIC
     src/plugins/clap/ClapModule.cpp
     src/plugins/clap/ClapPluginHost.cpp
     src/plugins/clap/ClapPluginInstance.cpp
+    ${_clap_editor_src}
   )
   target_link_libraries(mxr_clap PUBLIC mxr_core PRIVATE clap ${CMAKE_DL_LIBS})
+  if(UNIX AND NOT APPLE)
+    find_package(X11 REQUIRED)
+    target_link_libraries(mxr_clap PRIVATE X11::X11)
+  endif()
 endif()
 
 if(MXR_BUILD_UI)

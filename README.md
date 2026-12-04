@@ -36,3 +36,12 @@ Effects
 - https://lsp-plug.in/?page=download
 
 After doing so you can click on the source or 'add plugin' button on a track, and hit the 'scan plugins' button in the dialog to rescan.
+
+## Tips
+
+Here are some of the most useful tips that you'll want to know
+- duplicating clips: select one and hit shift+d
+- edit midi: double click a midi clip
+- trim clips: grab either end of a clip and click and drag to trim it
+- record: hit the 'rec' button on a track
+- 
