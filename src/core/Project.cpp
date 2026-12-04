@@ -400,6 +400,65 @@ bool Project::updateClip(TrackId trackId, const Clip& clip) {
     return true;
 }
 
+AutomationClip* Project::findAutomationClip(TrackId trackId, AutomationClipId id) {
+    Track* track = findTrack(trackId);
+    if (!track) return nullptr;
+    auto it = std::find_if(track->automation.begin(), track->automation.end(),
+                           [id](const AutomationClip& a) { return a.id == id; });
+    return it == track->automation.end() ? nullptr : &*it;
+}
+
+const AutomationClip* Project::findAutomationClip(TrackId trackId, AutomationClipId id) const {
+    const Track* track = findTrack(trackId);
+    if (!track) return nullptr;
+    auto it = std::find_if(track->automation.begin(), track->automation.end(),
+                           [id](const AutomationClip& a) { return a.id == id; });
+    return it == track->automation.end() ? nullptr : &*it;
+}
+
+AutomationClip* Project::findAutomation(TrackId trackId, AutomationTarget target, ParamId param,
+                                        int channel) {
+    Track* track = findTrack(trackId);
+    if (!track) return nullptr;
+    auto it = std::find_if(track->automation.begin(), track->automation.end(),
+                           [=](const AutomationClip& a) {
+                               return a.target == target && a.param == param &&
+                                      a.channel == channel;
+                           });
+    return it == track->automation.end() ? nullptr : &*it;
+}
+
+bool Project::addAutomationClip(TrackId trackId, const AutomationClip& clip) {
+    if (trackId == kMasterTrackId) return false;
+    Track* track = findTrack(trackId);
+    if (!track) return false;
+    AutomationClip copy = clip;
+    normalizeAutomationPoints(copy.points);
+    track->automation.push_back(std::move(copy));
+    markChanged();
+    return true;
+}
+
+bool Project::removeAutomationClip(TrackId trackId, AutomationClipId id) {
+    Track* track = findTrack(trackId);
+    if (!track) return false;
+    auto it = std::find_if(track->automation.begin(), track->automation.end(),
+                           [id](const AutomationClip& a) { return a.id == id; });
+    if (it == track->automation.end()) return false;
+    track->automation.erase(it);
+    markChanged();
+    return true;
+}
+
+bool Project::updateAutomationClip(TrackId trackId, const AutomationClip& clip) {
+    AutomationClip* existing = findAutomationClip(trackId, clip.id);
+    if (!existing) return false;
+    *existing = clip;
+    normalizeAutomationPoints(existing->points);
+    markChanged();
+    return true;
+}
+
 bool Project::setInstrument(TrackId trackId, const PluginSlot& slot) {
     Track* track = findTrack(trackId);
     if (!track) return false;

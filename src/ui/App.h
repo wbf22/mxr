@@ -65,6 +65,9 @@ private:
         MidiMove,
         MidiResizeLeft,
         MidiResizeRight,
+        AutoResizeLeft,
+        AutoResizeRight,
+        AutoPoint,
         SelectBox,
         TimelineSelect,
         TimelineScroll
@@ -156,6 +159,27 @@ private:
     std::vector<float> computeWaveformPeaks(const AudioClipData& data, std::size_t max_bars);
     Rml::Element* appendRecordingNote(int pitch, double start_beat, double length_beats);
 
+    void openAutomationPicker(TrackId track_id);
+    void closeAutomationPicker();
+    void buildAutomationPicker();
+    void addAutomationForTarget(TrackId track_id, AutomationTarget target);
+    void openAutomationEditor(TrackId track_id, AutomationClipId clip_id);
+    void closeAutomationEditor();
+    void buildAutomationEditor();
+    void handleAutomationGridDoubleClick(float mouse_x, float mouse_y);
+    void handleAutomationPointClick(const Rml::String& element_id);
+    void beginAutomationPointDrag(const Rml::String& element_id, float mouse_x, float mouse_y);
+    void updateAutomationPointDrag(float mouse_x, float mouse_y);
+    void endAutomationPointDrag();
+    void beginAutomationResize(Rml::Element* element, float mouse_x, int edge);
+    void updateAutomationResize(float mouse_x);
+    void endAutomationResize();
+    void renderAutomationCurve(Rml::Element* container, const AutomationClip& clip,
+                               double pixels_per_beat, double height, float min_value,
+                               float max_value);
+    void autoTargetRange(const AutomationClip& clip, float& min_value, float& max_value) const;
+    Rml::ElementPtr buildAutomationRow(const Track& track, const AutomationClip& clip);
+
     void openExportDialog();
     void closeExportDialog();
     void browseExportPath();
@@ -203,6 +227,9 @@ private:
     static Rml::String makeFaderId(TrackId track_id);
     static Rml::String makeTrackId(TrackId track_id);
     static Rml::String makeInsertId(TrackId track_id, std::uint64_t slot_id);
+    static Rml::String makeAutomationId(TrackId track_id, AutomationClipId clip_id);
+    static bool parseAutomationId(const Rml::String& element_id, TrackId& track_id,
+                                  AutomationClipId& clip_id);
 
     static App* instance_;
 
@@ -303,6 +330,7 @@ private:
     TrackId recordingTrack_ = 0;
     double recordingStartBeat_ = 0.0;
     std::vector<MidiNote> recordingNotes_;
+    std::vector<AutomationPoint> recordingPitch_;
     std::map<int, std::pair<double, float>> activeNotes_;
     std::map<int, Rml::Element*> recordingActiveElements_;
     Rml::Element* recordingClipElement_ = nullptr;
@@ -341,6 +369,36 @@ private:
     Rml::Element* mixWindow_ = nullptr;
     Rml::Element* mixList_ = nullptr;
     bool mixVisible_ = false;
+
+    // Automation target picker dialog.
+    Rml::Element* autoWindow_ = nullptr;
+    Rml::Element* autoList_ = nullptr;
+    bool autoVisible_ = false;
+    TrackId autoPickerTrack_ = 0;
+
+    // Automation point editor dialog.
+    Rml::Element* autoEditor_ = nullptr;
+    Rml::Element* autoEditorGrid_ = nullptr;
+    Rml::Element* autoEditorTitle_ = nullptr;
+    TrackId autoEditTrack_ = 0;
+    AutomationClipId autoEditClip_ = 0;
+    double autoEditPxPerBeat_ = 96.0;
+    double autoEditGridBeats_ = 0.25;
+
+    int autoDragPoint_ = -1;
+    AutomationPoint autoDragOriginal_;
+    AutomationPoint autoDragPending_;
+    AutomationClip autoEditPreview_;
+    bool autoPointDragging_ = false;
+
+    // Automation strip resize/drag state.
+    TrackId autoResizeTrack_ = 0;
+    AutomationClipId autoResizeClip_ = 0;
+    Rml::Element* autoResizeElement_ = nullptr;
+    AutomationClip autoResizeOriginal_;
+    AutomationClip autoResizePending_;
+
+    std::vector<Rml::Element*> autoRowElements_;
 
     std::map<std::string, std::vector<float>> peakCache_;
 

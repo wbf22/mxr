@@ -291,6 +291,23 @@ void Engine::renderInstrumentMidi(const RenderTrack& track, const std::vector<Te
     int count = 0;
     const double segmentEndSeconds = segmentStartSeconds + frames / sampleRate_;
 
+    // Pitch-bend automation is emitted at a fixed control rate so ramps stay
+    // smooth while still capping the event count per block.
+    if (!track.pitchAutomation.empty()) {
+        constexpr int kBendStep = 64;
+        for (int offset = 0; offset < frames && count + 1 < kMaxEvents; offset += kBendStep) {
+            const double seconds = segmentStartSeconds + offset / sampleRate_;
+            const double beat = beatsAtTime(tempoMap, seconds);
+            const float value = evaluateAutomation(track.pitchAutomation, beat, 0.0f);
+            const int bend = static_cast<int>(std::lround((value * 0.5 + 0.5) * 16383.0));
+            MidiEvent e;
+            e.type = MidiEvent::Type::PitchBend;
+            e.value = std::clamp(bend, 0, 16383);
+            e.sampleOffset = offset;
+            events[count++] = e;
+        }
+    }
+
     for (const RenderMidiNote& note : track.notes) {
         if (count + 2 > kMaxEvents) break;
         const double noteStartSeconds = timeAt(tempoMap, note.startBeats);
@@ -366,9 +383,11 @@ void Engine::processTrack(const RenderPlan& plan, std::size_t index,
         if (insert) insert->process(ctx, busChannels, kScratchChannels, count);
     }
 
-    const float gain = track.outputGate.load(std::memory_order_relaxed)
-                           ? track.gain.load(std::memory_order_relaxed)
-                           : 0.0f;
+    float baseGain = track.gain.load(std::memory_order_relaxed);
+    if (!track.gainAutomation.empty()) {
+        baseGain = evaluateAutomation(track.gainAutomation, ctx.positionBeats, baseGain);
+    }
+    const float gain = track.outputGate.load(std::memory_order_relaxed) ? baseGain : 0.0f;
     float* dstL;
     float* dstR;
     if (track.outputIndex >= 0 && static_cast<std::size_t>(track.outputIndex) < plan.buses.size()) {
@@ -819,6 +838,15 @@ void Engine::rebuildPlan(const Project& project) {
         for (const PluginSlot& slot : track.inserts) {
             if (AudioNode* node = ensureInstance(slot, false)) {
                 renderTrack->inserts.push_back(node);
+            }
+        }
+
+        for (const AutomationClip& lane : track.automation) {
+            if (lane.points.empty()) continue;
+            if (lane.target == AutomationTarget::Param && lane.param == track.volumeParam) {
+                renderTrack->gainAutomation = lane.points;
+            } else if (lane.target == AutomationTarget::PitchBend) {
+                renderTrack->pitchAutomation = lane.points;
             }
         }
 

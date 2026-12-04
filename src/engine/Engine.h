@@ -47,6 +47,10 @@ struct RenderTrack {
     std::vector<RenderMidiNote> notes;
     AudioNode* instrument = nullptr;
     std::vector<AudioNode*> inserts;
+    // Automation curves baked from the track's AutomationClips, at absolute
+    // timeline beats. Empty means the static value/behavior is used.
+    std::vector<AutomationPoint> gainAutomation;
+    std::vector<AutomationPoint> pitchAutomation;
     mutable std::atomic<float> gain{1.0f};
     // Output gate: false when this track's output must not reach its
     // destination. Set by a mute (which therefore silences everything routed

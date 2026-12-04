@@ -114,6 +114,15 @@ public:
     // Replaces a clip in place (matched by id), e.g. to trim its bounds.
     bool updateClip(TrackId trackId, const Clip& clip);
 
+    AutomationClip* findAutomationClip(TrackId trackId, AutomationClipId id);
+    const AutomationClip* findAutomationClip(TrackId trackId, AutomationClipId id) const;
+    // The lane already targeting this param/pitch, if any (used to de-duplicate).
+    AutomationClip* findAutomation(TrackId trackId, AutomationTarget target, ParamId param,
+                                   int channel = 0);
+    bool addAutomationClip(TrackId trackId, const AutomationClip& clip);
+    bool removeAutomationClip(TrackId trackId, AutomationClipId id);
+    bool updateAutomationClip(TrackId trackId, const AutomationClip& clip);
+
     bool setInstrument(TrackId trackId, const PluginSlot& slot);
     bool removeInstrument(TrackId trackId);
     PluginSlot* findInstrument(TrackId trackId);

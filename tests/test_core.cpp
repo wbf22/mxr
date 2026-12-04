@@ -12,6 +12,7 @@
 
 #include "core/Project.h"
 #include "core/UndoStack.h"
+#include "core/commands/AddAutomationClipCommand.h"
 #include "core/commands/AddClipCommand.h"
 #include "core/commands/AddMidiNoteCommand.h"
 #include "core/commands/AddTrackCommand.h"
@@ -19,9 +20,11 @@
 #include "core/commands/DuplicateTrackCommand.h"
 #include "core/commands/MoveClipCommand.h"
 #include "core/commands/RemoveClipCommand.h"
+#include "core/commands/RemoveAutomationClipCommand.h"
 #include "core/commands/RemoveMidiNoteCommand.h"
 #include "core/commands/RemoveTrackCommand.h"
 #include "core/commands/SetClipCommand.h"
+#include "core/commands/SetAutomationClipCommand.h"
 #include "core/commands/SetInstrumentCommand.h"
 #include "core/commands/SetParamCommand.h"
 #include "core/commands/SetTempoCommand.h"
@@ -872,4 +875,64 @@ TEST_CASE("compound move-to-new-track undoes as a single step") {
     CHECK(project.tracks().size() == 1);
     REQUIRE(project.findTrack(track1)->clips.size() == 1);
     CHECK(project.findClip(track1, clipId)->startBeats == doctest::Approx(2.0));
+}
+
+TEST_CASE("automation evaluation interpolates and clamps") {
+    std::vector<AutomationPoint> points{{0.0, 1.0f}, {4.0, 0.0f}};
+    CHECK(evaluateAutomation(points, -1.0) == doctest::Approx(1.0f));
+    CHECK(evaluateAutomation(points, 0.0) == doctest::Approx(1.0f));
+    CHECK(evaluateAutomation(points, 2.0) == doctest::Approx(0.5f));
+    CHECK(evaluateAutomation(points, 4.0) == doctest::Approx(0.0f));
+    CHECK(evaluateAutomation(points, 9.0) == doctest::Approx(0.0f));
+    CHECK(evaluateAutomation({}, 3.0, 0.25f) == doctest::Approx(0.25f));
+}
+
+TEST_CASE("normalizeAutomationPoints sorts and dedupes beats") {
+    std::vector<AutomationPoint> points{{3.0, 0.3f}, {1.0, 0.1f}, {3.0, 0.9f}};
+    normalizeAutomationPoints(points);
+    REQUIRE(points.size() == 2);
+    CHECK(points[0].beat == doctest::Approx(1.0));
+    CHECK(points[1].beat == doctest::Approx(3.0));
+    CHECK(points[1].value == doctest::Approx(0.9f));  // last write wins
+}
+
+TEST_CASE("automation clips add, edit and remove undoably") {
+    Project project;
+    UndoStack undo(project);
+    const TrackId track = project.tracks().front().id;
+
+    AutomationClip lane;
+    lane.target = AutomationTarget::Param;
+    lane.param = project.findTrack(track)->volumeParam;
+    lane.name = "Volume";
+    lane.startBeats = 2.0;
+    lane.lengthBeats = 4.0;
+    lane.points = {{2.0, 0.5f}, {6.0, 1.5f}};
+
+    undo.perform(std::make_unique<AddAutomationClipCommand>(track, lane));
+    REQUIRE(project.findTrack(track)->automation.size() == 1);
+    const AutomationClipId laneId = project.findTrack(track)->automation.front().id;
+    CHECK(project.findAutomationClip(track, laneId) != nullptr);
+    CHECK(project.findTrack(track)->automation.front().points.size() == 2);
+
+    AutomationClip edited = *project.findAutomationClip(track, laneId);
+    edited.lengthBeats = 8.0;
+    edited.points.push_back({10.0, 2.0f});
+    undo.perform(std::make_unique<SetAutomationClipCommand>(track, edited, "Edit automation"));
+    CHECK(project.findAutomationClip(track, laneId)->lengthBeats == doctest::Approx(8.0));
+    CHECK(project.findAutomationClip(track, laneId)->points.size() == 3);
+
+    undo.undo();
+    CHECK(project.findAutomationClip(track, laneId)->lengthBeats == doctest::Approx(4.0));
+    CHECK(project.findAutomationClip(track, laneId)->points.size() == 2);
+
+    undo.redo();
+    CHECK(project.findAutomationClip(track, laneId)->points.size() == 3);
+
+    undo.perform(std::make_unique<RemoveAutomationClipCommand>(track, laneId));
+    CHECK(project.findAutomationClip(track, laneId) == nullptr);
+
+    undo.undo();
+    CHECK(project.findAutomationClip(track, laneId) != nullptr);
+    CHECK(project.findAutomationClip(track, laneId)->points.size() == 3);
 }

@@ -5,6 +5,7 @@
 #include <string>
 #include <vector>
 
+#include "core/Automation.h"
 #include "core/Param.h"
 
 namespace mxr {
@@ -63,6 +64,8 @@ struct Track {
     // forwarded on. The graph must stay acyclic.
     TrackId output = kMasterTrackId;
     std::vector<Clip> clips;
+    // Automation strips shown under the clips, one per automatable target.
+    std::vector<AutomationClip> automation;
     std::optional<PluginSlot> instrument;
     std::vector<PluginSlot> inserts;
 };

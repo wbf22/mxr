@@ -125,6 +125,34 @@
 		<div id="mix-list"></div>
 	</div>
 	<div id="context-menu" class="hidden"></div>
+	<div id="auto-window" class="hidden">
+		<div id="auto-header">
+			<span id="auto-title">Automation</span>
+			<button data-event-click="close_automation">Close</button>
+		</div>
+		<div id="auto-list"></div>
+	</div>
+	<div id="auto-editor" class="hidden">
+		<div id="ae-header">
+			<span id="ae-title">Automation</span>
+			<span class="muted">Grid</span>
+			<select id="ae-grid-select" class="pr-grid-select" data-event-change="ae_grid_changed">
+				<option value="1/1">1/1</option>
+				<option value="1/2">1/2</option>
+				<option value="1/4">1/4</option>
+				<option value="1/8">1/8</option>
+				<option value="1/16" selected>1/16</option>
+				<option value="1/32">1/32</option>
+			</select>
+			<button data-event-click="ae_clear">Clear points</button>
+			<button data-event-click="close_ae">Close</button>
+		</div>
+		<div id="ae-body">
+			<div id="ae-scroll">
+				<div id="ae-grid"></div>
+			</div>
+		</div>
+	</div>
 	<div id="piano-roll" class="hidden">
 		<div id="pr-header">
 			<span id="pr-title">MIDI Editor</span>

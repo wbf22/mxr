@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <set>
 #include <sstream>
 #include <utility>
@@ -114,8 +115,22 @@ void writeMidiClip(const fs::path& path, const Clip& clip) {
     }
 }
 
-void writeBinary(const fs::path& path, const std::vector<std::uint8_t>& data) {
-    std::ofstream out(path, std::ios::binary);
+void writeAutomation(const fs::path& dir, const Track& track) {
+    std::ofstream lanes(dir / "automation.csv");
+    lanes << "lane_id,kind,channel,name,start_beats,length_beats\n";
+    std::ofstream points(dir / "automation_points.csv");
+    points << "lane_id,beat,value\n";
+    for (const AutomationClip& lane : track.automation) {
+        const char* kind = lane.target == AutomationTarget::PitchBend ? "pitch" : "volume";
+        lanes << lane.id << "," << kind << "," << lane.channel << "," << csvEscape(lane.name)
+              << "," << num(lane.startBeats) << "," << num(lane.lengthBeats) << "\n";
+        for (const AutomationPoint& point : lane.points) {
+            points << lane.id << "," << num(point.beat) << "," << num(point.value) << "\n";
+        }
+    }
+}
+
+void writeBinary(const fs::path& path, const std::vector<std::uint8_t>& data) {    std::ofstream out(path, std::ios::binary);
     out.write(reinterpret_cast<const char*>(data.data()),
               static_cast<std::streamsize>(data.size()));
 }
@@ -320,6 +335,8 @@ bool saveProject(const Project& project, const Engine& engine, const std::string
                 << num(clip.startBeats) << "," << num(clip.lengthBeats) << ","
                 << num(clip.offsetSeconds) << "\n";
         }
+
+        writeAutomation(trackDir, track);
     }
 
     {
@@ -439,6 +456,36 @@ bool loadProject(Project& project, Engine& engine, const std::string& directory,
             }
 
             project.addClip(trackId, clip);
+        }
+
+        std::map<std::string, std::vector<AutomationPoint>> lanePoints;
+        for (const auto& row : readCsv(trackDir / "automation_points.csv")) {
+            if (row.size() < 3) continue;
+            AutomationPoint point;
+            point.beat = toDouble(row, 1, 0.0);
+            point.value = static_cast<float>(toDouble(row, 2, 0.0));
+            lanePoints[row[0]].push_back(point);
+        }
+
+        for (const auto& row : readCsv(trackDir / "automation.csv")) {
+            if (row.size() < 6) continue;
+            const Track* track = project.findTrack(trackId);
+            AutomationClip lane;
+            lane.id = project.allocId();
+            lane.target =
+                row[1] == "pitch" ? AutomationTarget::PitchBend : AutomationTarget::Param;
+            lane.channel = toInt(row, 2, 0);
+            lane.startBeats = toDouble(row, 4, 0.0);
+            lane.lengthBeats = toDouble(row, 5, 1.0);
+            if (lane.target == AutomationTarget::Param) {
+                lane.param = track ? track->volumeParam : kInvalidParamId;
+                lane.name = "Volume";
+            } else {
+                lane.name = "Pitch Bend";
+            }
+            auto it = lanePoints.find(row[0]);
+            if (it != lanePoints.end()) lane.points = std::move(it->second);
+            project.addAutomationClip(trackId, lane);
         }
     }
 
