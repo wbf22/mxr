@@ -70,6 +70,14 @@ Track* Project::insertTrackAt(Track track, std::size_t index, float volume) {
     return &*it;
 }
 
+bool Project::setTrackName(TrackId id, std::string name) {
+    Track* track = findTrack(id);
+    if (!track || track->name == name) return false;
+    track->name = std::move(name);
+    markChanged();
+    return true;
+}
+
 void Project::clear() {
     tracks_.clear();
     params_.clear();

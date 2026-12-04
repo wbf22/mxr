@@ -25,6 +25,7 @@
 #include "core/commands/SetParamCommand.h"
 #include "core/commands/SetTempoCommand.h"
 #include "core/commands/SetTimeSignatureCommand.h"
+#include "core/commands/SetTrackNameCommand.h"
 #include "engine/AudioAsset.h"
 
 using namespace mxr;
@@ -436,6 +437,24 @@ TEST_CASE("adding a track creates a volume param and is undoable") {
     undo.redo();
     REQUIRE(project.tracks().size() == 2);
     CHECK(project.findTrack(id) != nullptr);
+}
+
+TEST_CASE("renaming a track is undoable and redoable") {
+    Project project;
+    UndoStack undo(project);
+    const TrackId id = project.tracks().front().id;
+    REQUIRE(project.findTrack(id)->name == "Track 1");
+
+    undo.perform(std::make_unique<SetTrackNameCommand>(id, "Drums"));
+    CHECK(project.findTrack(id)->name == "Drums");
+
+    undo.undo();
+    CHECK(project.findTrack(id)->name == "Track 1");
+
+    undo.redo();
+    CHECK(project.findTrack(id)->name == "Drums");
+
+    CHECK(project.setTrackName(id, "Drums") == false);
 }
 
 TEST_CASE("removing a track is undoable and restores its position") {

@@ -80,6 +80,7 @@ private:
     void buildRulerTicks();
     void rebuildTimeline();
     Rml::ElementPtr buildTrackHeader(const Track& track, bool is_master);
+    bool isEditingTrackName() const;
     void updatePlayhead();
 
     void applyTimelineScroll();

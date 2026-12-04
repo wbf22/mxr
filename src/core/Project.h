@@ -88,6 +88,10 @@ public:
     Track* insertTrackAt(Track track, std::size_t index, float volume);
     bool removeTrack(TrackId id);
 
+    // Renames a track (including the master bus). Returns false if the track is
+    // missing or already has that name.
+    bool setTrackName(TrackId id, std::string name);
+
     // Removes all tracks/parameters and resets transport. Used when loading.
     void clear();
 

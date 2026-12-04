@@ -39,6 +39,7 @@
 #include "core/commands/SetParamCommand.h"
 #include "core/commands/SetTempoCommand.h"
 #include "core/commands/SetTimeSignatureCommand.h"
+#include "core/commands/SetTrackNameCommand.h"
 #include "engine/Engine.h"
 #include "engine/ExportAudio.h"
 #include "engine/ProjectIO.h"
@@ -484,7 +485,7 @@ void App::frame() {
         controlsSized_ = num && den && tempo;
     }
 
-    if (project_.revision() != lastRevision_) {
+    if (project_.revision() != lastRevision_ && !isEditingTrackName()) {
         engine_.rebuildPlan(project_);
         buildRulerTicks();
         rebuildTimeline();
@@ -934,9 +935,15 @@ Rml::ElementPtr App::buildTrackHeader(const Track& track, bool is_master) {
         top->AppendChild(std::move(record));
     }
 
-    Rml::ElementPtr name = document_->CreateElement("span");
+    Rml::ElementPtr name = document_->CreateElement("input");
     name->SetClass("track-name", true);
-    name->SetInnerRML(track.name);
+    name->SetAttribute("type", "text");
+    name->SetId("trackname:" + std::to_string(track.id));
+    if (Rml::ElementFormControl* control =
+            rmlui_dynamic_cast<Rml::ElementFormControl*>(name.get())) {
+        control->SetValue(track.name);
+    }
+    name->AddEventListener("change", this);
     top->AppendChild(std::move(name));
 
     Rml::ElementPtr value = document_->CreateElement("span");
@@ -1013,6 +1020,12 @@ Rml::ElementPtr App::buildTrackHeader(const Track& track, bool is_master) {
     header->AppendChild(std::move(add));
 
     return header;
+}
+
+bool App::isEditingTrackName() const {
+    if (!context_) return false;
+    Rml::Element* focused = context_->GetFocusElement();
+    return focused && focused->GetId().rfind("trackname:", 0) == 0;
 }
 
 void App::updatePlayhead() {
@@ -2973,6 +2986,28 @@ void App::ProcessEvent(Rml::Event& event) {
         }
         if (key == Rml::Input::KI_R && selectedTrack_ != 0) {
             toggleRecord(selectedTrack_);
+            event.StopPropagation();
+        }
+        return;
+    }
+
+    if (type == "change") {
+        Rml::Element* element = event.GetCurrentElement();
+        if (!element) return;
+        const Rml::String& id = element->GetId();
+        if (id.rfind("trackname:", 0) == 0) {
+            try {
+                const TrackId trackId = std::stoull(id.substr(10));
+                Rml::ElementFormControl* control =
+                    rmlui_dynamic_cast<Rml::ElementFormControl*>(element);
+                std::string name = control ? control->GetValue() : std::string();
+                if (name.empty()) name = "Track";
+                const Track* track = project_.findTrack(trackId);
+                if (track && track->name != name) {
+                    undo_.perform(std::make_unique<SetTrackNameCommand>(trackId, std::move(name)));
+                }
+            } catch (...) {
+            }
             event.StopPropagation();
         }
         return;

@@ -45,7 +45,7 @@ div {
 }
 
 .ts-select {
-	text-align: center;
+	text-align: left;
 	width: 60dp;
 }
 
@@ -290,6 +290,7 @@ button.primary:hover {
 }
 
 .rec-btn {
+	flex: 0 0 auto;
 	font-size: 9dp;
 	color: #c86b6b;
 	border: 1dp #7a3b3b;
@@ -347,11 +348,29 @@ button.primary:hover {
 }
 
 .track-name {
+	flex: 1 1 0;
+	min-width: 0;
+	width: auto;
 	font-size: 13dp;
 	color: #cdd2e6;
+	background: transparent;
+	border: 1dp transparent;
+	padding: 2dp 6dp;
+}
+
+.track-name:hover {
+	background: #23262f;
+	border-color: #454b63;
+}
+
+.track-name:focus {
+	background: #12141c;
+	border-color: #5773e0;
+	color: #e8e8ee;
 }
 
 .vol-value {
+	flex: 0 0 auto;
 	font-size: 11dp;
 	color: #8b90a6;
 }
