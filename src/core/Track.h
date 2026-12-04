@@ -55,6 +55,8 @@ struct Track {
     // Index into the UI's ROYGBIV track palette. 0..kTrackColorCount-1.
     int color = 0;
     ParamId volumeParam = kInvalidParamId;
+    ParamId muteParam = kInvalidParamId;
+    ParamId soloParam = kInvalidParamId;
     // Where this track's post-fader output is sent. kMasterTrackId (the default)
     // sums straight into the master bus; any other track id routes into that
     // track's input, so its inserts process the upstream audio before it is

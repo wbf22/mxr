@@ -1112,6 +1112,26 @@ Rml::ElementPtr App::buildTrackHeader(const Track& track, bool is_master) {
     name->AddEventListener("change", this);
     top->AppendChild(std::move(name));
 
+    Rml::ElementPtr mute = document_->CreateElement("span");
+    mute->SetClass("ms-btn", true);
+    mute->SetClass("mute", true);
+    mute->SetId("mute:" + std::to_string(track.id));
+    mute->SetInnerRML("M");
+    if (project_.params().value(track.muteParam) > 0.5f) mute->SetClass("active", true);
+    mute->AddEventListener("mousedown", this);
+    top->AppendChild(std::move(mute));
+
+    if (!is_master) {
+        Rml::ElementPtr solo = document_->CreateElement("span");
+        solo->SetClass("ms-btn", true);
+        solo->SetClass("solo", true);
+        solo->SetId("solo:" + std::to_string(track.id));
+        solo->SetInnerRML("S");
+        if (project_.params().value(track.soloParam) > 0.5f) solo->SetClass("active", true);
+        solo->AddEventListener("mousedown", this);
+        top->AppendChild(std::move(solo));
+    }
+
     Rml::ElementPtr value = document_->CreateElement("span");
     value->SetClass("vol-value", true);
     value->SetInnerRML("100%");
@@ -2820,6 +2840,16 @@ void App::selectTrack(TrackId track_id) {
     refreshClipSelection();
 }
 
+void App::toggleTrackFlag(TrackId track_id, bool solo) {
+    const Track* track = project_.findTrack(track_id);
+    if (!track) return;
+    const ParamId param = solo ? track->soloParam : track->muteParam;
+    if (param == kInvalidParamId) return;
+    const float next = project_.params().value(param) > 0.5f ? 0.0f : 1.0f;
+    undo_.perform(
+        std::make_unique<SetParamCommand>(param, next, solo ? "Solo track" : "Mute track"));
+}
+
 void App::toggleRecord(TrackId track_id) {
     if (recording_ && recordingTrack_ == track_id) {
         stopRecording();
@@ -3180,6 +3210,20 @@ void App::buildMixWindow() {
         name->SetClass("mix-name", true);
         name->SetInnerRML(track.name);
         row->AppendChild(std::move(name));
+
+        auto makeFlag = [&](const char* cls, const char* prefix, ParamId param,
+                            const char* label) {
+            Rml::ElementPtr btn = document_->CreateElement("span");
+            btn->SetClass("ms-btn", true);
+            btn->SetClass(cls, true);
+            btn->SetId(std::string(prefix) + std::to_string(track.id));
+            btn->SetInnerRML(label);
+            if (project_.params().value(param) > 0.5f) btn->SetClass("active", true);
+            btn->AddEventListener("mousedown", this);
+            return btn;
+        };
+        row->AppendChild(makeFlag("mute", "mixmute:", track.muteParam, "M"));
+        row->AppendChild(makeFlag("solo", "mixsolo:", track.soloParam, "S"));
 
         Rml::ElementPtr arrow = document_->CreateElement("span");
         arrow->SetClass("mix-arrow", true);
@@ -3710,6 +3754,17 @@ void App::ProcessEvent(Rml::Event& event) {
                 const TrackId trackId = std::stoull(id.substr(7));
                 selectTrack(trackId);
                 toggleRecord(trackId);
+            } catch (...) {
+            }
+            event.StopPropagation();
+        } else if (id.rfind("mute:", 0) == 0 || id.rfind("solo:", 0) == 0 ||
+                   id.rfind("mixmute:", 0) == 0 || id.rfind("mixsolo:", 0) == 0) {
+            const bool isSolo = id.rfind("solo:", 0) == 0 || id.rfind("mixsolo:", 0) == 0;
+            const std::size_t prefixLen = id.rfind("mix", 0) == 0 ? 8 : 5;
+            try {
+                const TrackId trackId = std::stoull(id.substr(prefixLen));
+                selectTrack(trackId);
+                toggleTrackFlag(trackId, isSolo);
             } catch (...) {
             }
             event.StopPropagation();

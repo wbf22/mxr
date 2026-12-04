@@ -48,6 +48,17 @@ struct RenderTrack {
     AudioNode* instrument = nullptr;
     std::vector<AudioNode*> inserts;
     mutable std::atomic<float> gain{1.0f};
+    // Output gate: false when this track's output must not reach its
+    // destination. Set by a mute (which therefore silences everything routed
+    // into this track too), or by another track's solo moving this one off the
+    // audible path. Precomputed on the control thread from the routing graph.
+    mutable std::atomic<bool> outputGate{true};
+    // Own-source gate: false when this track's clips/instrument must be silent,
+    // even though audio routed in from upstream may still pass through. This is
+    // how soloing a child keeps a bus's own generators muted.
+    mutable std::atomic<bool> sourceGate{true};
+    // Master-bus mute; normal tracks use the gates above instead.
+    mutable std::atomic<bool> mute{false};
     // Where this track's output goes: another track's index in RenderPlan::tracks
     // or -1 for the master bus.
     int outputIndex = -1;
@@ -215,6 +226,9 @@ private:
     // gain, then mixes it into the interleaved output.
     void applyMaster(const RenderPlan* plan, float* interleaved, int channels, int count,
                      const ProcessContext& ctx);
+    // Recomputes each plan track's gain and output-audibility (mute/solo
+    // evaluated over the routing graph). Control thread only.
+    void applyTrackStates(const RenderPlan& plan, const Project& project);
     void collectGarbage(std::uint64_t generation);
 
     Project& project_;

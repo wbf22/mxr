@@ -41,9 +41,9 @@ After doing so you can click on the source or 'add plugin' button on a track, an
 ## Tips
 
 Here are some of the most useful tips that you'll want to know
-- setup midi and audio devices: the drop downs at the top allow you to select your preferred device. These are automatically deiscovered by MXR on startup. If you don't see a device just restart MXR
-- duplicating clips: select one and hit shift+d
-- edit midi: double click a midi clip
-- trim clips: grab either end of a clip and click and drag to trim it
-- record: hit the 'rec' button on a track
-- track routing: by default all tracks route into master at the top, but you can modify track routing by hitting the 'mix' button at the top
+- **setup midi and audio devices**: the drop downs at the top allow you to select your preferred device. These are automatically deiscovered by MXR on startup. If you don't see a device just restart MXR
+- **duplicating clips**: select one and hit shift+d
+- **edit midi**: double click a midi clip
+- **trim clips**: grab either end of a clip and click and drag to trim it
+- **record**: hit the 'rec' button on a track
+- **track routing**: by default all tracks route into master at the top, but you can modify track routing by hitting the 'mix' button at the top

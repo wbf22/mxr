@@ -342,6 +342,32 @@ button.primary:hover {
 	border: 1dp #e74c3c;
 }
 
+.ms-btn {
+	flex: 0 0 auto;
+	font-size: 9dp;
+	color: #8b90a6;
+	border: 1dp #454b63;
+	padding: 1dp 5dp;
+	margin-left: 4dp;
+}
+
+.ms-btn:hover {
+	color: #e8e8ee;
+	background: #2a3048;
+}
+
+.ms-btn.mute.active {
+	color: #ffffff;
+	background: #c0392b;
+	border-color: #e74c3c;
+}
+
+.ms-btn.solo.active {
+	color: #1b1d27;
+	background: #e6c84a;
+	border-color: #f4d95e;
+}
+
 .clip.recording {
 	background: #7a2a2a;
 	border: 1dp #e74c3c;

@@ -183,6 +183,8 @@ void writeTrackCsv(const fs::path& dir, const Track& track, const Project& proje
     out << "name," << csvEscape(track.name) << "\n";
     out << "color," << track.color << "\n";
     out << "volume," << num(project.params().value(track.volumeParam)) << "\n";
+    out << "mute," << (project.params().value(track.muteParam) > 0.5f ? 1 : 0) << "\n";
+    out << "solo," << (project.params().value(track.soloParam) > 0.5f ? 1 : 0) << "\n";
     // Routing is stored as the destination's 1-based track folder index, or 0
     // for the master bus, so it survives id reassignment on load.
     int outputIndex = 0;
@@ -386,12 +388,16 @@ bool loadProject(Project& project, Engine& engine, const std::string& directory,
         float volume = 1.0f;
         int color = -1;
         int outputIndex = 0;
+        float mute = 0.0f;
+        float solo = 0.0f;
         for (const auto& row : readCsv(trackDir / "track.csv")) {
             if (row.size() < 2) continue;
             if (row[0] == "name") trackName = row[1];
             else if (row[0] == "volume") volume = static_cast<float>(toDouble(row, 1, 1.0));
             else if (row[0] == "color") color = toInt(row, 1, -1);
             else if (row[0] == "output") outputIndex = toInt(row, 1, 0);
+            else if (row[0] == "mute") mute = static_cast<float>(toDouble(row, 1, 0.0));
+            else if (row[0] == "solo") solo = static_cast<float>(toDouble(row, 1, 0.0));
         }
 
         const TrackId trackId = project.addTrack(trackName);
@@ -399,6 +405,8 @@ bool loadProject(Project& project, Engine& engine, const std::string& directory,
         pendingRouting.emplace_back(trackId, outputIndex);
         if (const Track* track = project.findTrack(trackId)) {
             project.params().setValue(track->volumeParam, volume);
+            project.params().setValue(track->muteParam, mute);
+            project.params().setValue(track->soloParam, solo);
             if (color >= 0) project.setTrackColor(trackId, color);
         }
 
@@ -444,6 +452,9 @@ bool loadProject(Project& project, Engine& engine, const std::string& directory,
             if (row.size() >= 2 && row[0] == "volume") {
                 project.params().setValue(project.master().volumeParam,
                                           static_cast<float>(toDouble(row, 1, 1.0)));
+            } else if (row.size() >= 2 && row[0] == "mute") {
+                project.params().setValue(project.master().muteParam,
+                                          static_cast<float>(toDouble(row, 1, 0.0)));
             }
         }
         loadTrackPlugins(masterDir, kMasterTrackId, project, pendingStates);

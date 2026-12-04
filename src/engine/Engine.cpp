@@ -347,6 +347,13 @@ void Engine::processTrack(const RenderPlan& plan, std::size_t index,
                            track.instrument == nullptr);
     }
 
+    // Solo mutes a track's own generators without blocking audio routed in from
+    // upstream, so a bus carrying a soloed child keeps passing it.
+    if (!track.sourceGate.load(std::memory_order_relaxed)) {
+        std::memset(scratch[0], 0, sizeof(float) * static_cast<std::size_t>(count));
+        std::memset(scratch[1], 0, sizeof(float) * static_cast<std::size_t>(count));
+    }
+
     // The bus already holds output routed in from upstream tracks; sum this
     // track's own sources on top so the insert chain processes the full signal.
     for (int i = 0; i < count; ++i) {
@@ -359,7 +366,9 @@ void Engine::processTrack(const RenderPlan& plan, std::size_t index,
         if (insert) insert->process(ctx, busChannels, kScratchChannels, count);
     }
 
-    const float gain = track.gain.load(std::memory_order_relaxed);
+    const float gain = track.outputGate.load(std::memory_order_relaxed)
+                           ? track.gain.load(std::memory_order_relaxed)
+                           : 0.0f;
     float* dstL;
     float* dstR;
     if (track.outputIndex >= 0 && static_cast<std::size_t>(track.outputIndex) < plan.buses.size()) {
@@ -425,7 +434,9 @@ void Engine::applyMaster(const RenderPlan* plan, float* interleaved, int channel
         for (AudioNode* insert : plan->master->inserts) {
             if (insert) insert->process(ctx, bus, kScratchChannels, count);
         }
-        const float gain = plan->master->gain.load(std::memory_order_relaxed);
+        const float gain = plan->master->mute.load(std::memory_order_relaxed)
+                               ? 0.0f
+                               : plan->master->gain.load(std::memory_order_relaxed);
         for (int i = 0; i < count; ++i) {
             interleaved[i * channels] += bus[0][i] * gain;
             if (channels > 1) {
@@ -766,8 +777,6 @@ void Engine::rebuildPlan(const Project& project) {
     for (const Track& track : project.tracks()) {
         auto renderTrack = std::make_unique<RenderTrack>();
         renderTrack->id = track.id;
-        renderTrack->gain.store(project.params().value(track.volumeParam),
-                                std::memory_order_relaxed);
         renderTrack->clips.reserve(track.clips.size());
 
         for (const Clip& clip : track.clips) {
@@ -863,14 +872,14 @@ void Engine::rebuildPlan(const Project& project) {
 
     auto masterRender = std::make_unique<RenderTrack>();
     masterRender->id = kMasterTrackId;
-    masterRender->gain.store(project.params().value(project.master().volumeParam),
-                             std::memory_order_relaxed);
     for (const PluginSlot& slot : project.master().inserts) {
         if (AudioNode* node = ensureInstance(slot, false)) {
             masterRender->inserts.push_back(node);
         }
     }
     next->master = std::move(masterRender);
+
+    applyTrackStates(*next, project);
 
     const RenderPlan* old = plan_.exchange(next, std::memory_order_acq_rel);
     const std::uint64_t generation = audioBlocks_.load(std::memory_order_acquire);
@@ -938,11 +947,83 @@ void Engine::setTrackGain(TrackId id, float gain) {
     }
 }
 
-void Engine::syncTrackGains(const Project& project) {
-    for (const Track& track : project.tracks()) {
-        setTrackGain(track.id, project.params().value(track.volumeParam));
+void Engine::applyTrackStates(const RenderPlan& plan, const Project& project) {
+    const std::size_t n = plan.tracks.size();
+    std::vector<char> mute(n, 0);
+    std::vector<char> solo(n, 0);
+    bool anySolo = false;
+
+    for (std::size_t i = 0; i < n; ++i) {
+        const Track* track = project.findTrack(plan.tracks[i]->id);
+        if (!track) continue;
+        mute[i] = project.params().value(track->muteParam) > 0.5f ? 1 : 0;
+        solo[i] = project.params().value(track->soloParam) > 0.5f ? 1 : 0;
+        anySolo = anySolo || solo[i] != 0;
+        plan.tracks[i]->gain.store(project.params().value(track->volumeParam),
+                                   std::memory_order_relaxed);
     }
-    setTrackGain(kMasterTrackId, project.params().value(project.master().volumeParam));
+
+    auto destOf = [&](std::size_t i) -> int { return plan.tracks[i]->outputIndex; };
+
+    std::vector<char> sourceGate(n, 0);
+    std::vector<char> outputGate(n, 0);
+
+    if (anySolo) {
+        // A soloed track's own generators play, and so do those of any track
+        // routing into it (soloing a bus plays its whole submix). A track keeps
+        // its own mute.
+        for (std::size_t i = 0; i < n; ++i) {
+            std::size_t j = i;
+            for (std::size_t guard = 0; guard <= n; ++guard) {
+                if (solo[j]) {
+                    sourceGate[i] = mute[i] ? 0 : 1;
+                    break;
+                }
+                const int dest = destOf(j);
+                if (dest < 0 || static_cast<std::size_t>(dest) >= n) break;
+                j = static_cast<std::size_t>(dest);
+            }
+        }
+
+        // Everything downstream of an enabled source stays open to the master.
+        // Solo overrides mute along that path, so a bus on the way to a soloed
+        // track is not silenced by its own mute.
+        for (std::size_t i = 0; i < n; ++i) {
+            if (!sourceGate[i] && !solo[i]) continue;
+            std::size_t j = i;
+            for (std::size_t guard = 0; guard <= n; ++guard) {
+                outputGate[j] = 1;
+                const int dest = destOf(j);
+                if (dest < 0 || static_cast<std::size_t>(dest) >= n) break;
+                j = static_cast<std::size_t>(dest);
+            }
+        }
+    } else {
+        // No solo: every track's generators play, and a mute closes that track's
+        // output (dropping whatever was routed into it as well).
+        for (std::size_t i = 0; i < n; ++i) {
+            sourceGate[i] = 1;
+            outputGate[i] = mute[i] ? 0 : 1;
+        }
+    }
+
+    for (std::size_t i = 0; i < n; ++i) {
+        plan.tracks[i]->sourceGate.store(sourceGate[i] != 0, std::memory_order_relaxed);
+        plan.tracks[i]->outputGate.store(outputGate[i] != 0, std::memory_order_relaxed);
+    }
+
+    if (plan.master) {
+        plan.master->gain.store(project.params().value(project.master().volumeParam),
+                                std::memory_order_relaxed);
+        plan.master->mute.store(project.params().value(project.master().muteParam) > 0.5f,
+                                std::memory_order_relaxed);
+    }
+}
+
+void Engine::syncTrackGains(const Project& project) {
+    const RenderPlan* plan = plan_.load(std::memory_order_acquire);
+    if (!plan) return;
+    applyTrackStates(*plan, project);
 }
 
 void Engine::collectGarbage(std::uint64_t generation) {

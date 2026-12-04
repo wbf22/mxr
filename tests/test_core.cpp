@@ -475,6 +475,51 @@ TEST_CASE("adding a track creates a volume param and is undoable") {
     CHECK(project.findTrack(id) != nullptr);
 }
 
+TEST_CASE("track mute and solo params default off and toggle undoably") {
+    Project project;
+    UndoStack undo(project);
+
+    const Track* track = &project.tracks().front();
+    REQUIRE(track->muteParam != kInvalidParamId);
+    REQUIRE(track->soloParam != kInvalidParamId);
+    CHECK(project.params().value(track->muteParam) == doctest::Approx(0.0f));
+    CHECK(project.params().value(track->soloParam) == doctest::Approx(0.0f));
+
+    const ParamId mute = track->muteParam;
+    undo.perform(std::make_unique<SetParamCommand>(mute, 1.0f, "Mute track"));
+    CHECK(project.params().value(mute) == doctest::Approx(1.0f));
+    CHECK(project.params().find(mute)->type == ParamType::Bool);
+
+    undo.undo();
+    CHECK(project.params().value(mute) == doctest::Approx(0.0f));
+
+    undo.redo();
+    CHECK(project.params().value(mute) == doctest::Approx(1.0f));
+
+    // The master bus can be muted but is never soloed.
+    CHECK(project.master().muteParam != kInvalidParamId);
+    CHECK(project.master().soloParam == kInvalidParamId);
+}
+
+TEST_CASE("duplicating a track gives fresh mute/solo params") {
+    Project project;
+    UndoStack undo(project);
+    const TrackId source = project.tracks().front().id;
+
+    Track copy = *project.findTrack(source);
+    copy.id = project.allocId();
+    copy.name = "Track 1 copy";
+    undo.perform(std::make_unique<DuplicateTrackCommand>(copy, 1, 1.0f));
+
+    const Track* sourceTrack = project.findTrack(source);
+    const Track* duplicated = project.findTrack(copy.id);
+    REQUIRE(duplicated != nullptr);
+    CHECK(duplicated->muteParam != sourceTrack->muteParam);
+    CHECK(duplicated->soloParam != sourceTrack->soloParam);
+    CHECK(project.params().value(duplicated->muteParam) == doctest::Approx(0.0f));
+    CHECK(project.params().value(duplicated->soloParam) == doctest::Approx(0.0f));
+}
+
 TEST_CASE("renaming a track is undoable and redoable") {
     Project project;
     UndoStack undo(project);

@@ -15,10 +15,12 @@ public:
         if (!p) return;
         oldValue_ = p->value;
         project.params().setValue(id_, newValue_);
+        project.markChanged();
     }
 
     void revert(Project& project) override {
         project.params().setValue(id_, oldValue_);
+        project.markChanged();
     }
 
     std::string name() const override { return label_; }

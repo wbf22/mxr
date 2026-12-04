@@ -131,6 +131,7 @@ private:
     void movePlugin(TrackId track_id, std::uint64_t slot_id, int delta);
     void selectTrack(TrackId track_id);
 
+    void toggleTrackFlag(TrackId track_id, bool solo);
     void toggleRecord(TrackId track_id);
     void startRecording(TrackId track_id);
     void ensureRecordingPreview();

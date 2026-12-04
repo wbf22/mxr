@@ -6,6 +6,21 @@
 
 namespace mxr {
 
+namespace {
+
+// Creates a track's automatable parameters. The master bus has no solo.
+void createTrackParams(ParameterStore& params, Track& track, float volume, bool withSolo) {
+    track.volumeParam =
+        params.create(track.name + " Volume", ParamType::Float, {0.0f, 2.0f}, volume);
+    track.muteParam = params.create(track.name + " Mute", ParamType::Bool, {0.0f, 1.0f}, 0.0f);
+    if (withSolo) {
+        track.soloParam =
+            params.create(track.name + " Solo", ParamType::Bool, {0.0f, 1.0f}, 0.0f);
+    }
+}
+
+} // namespace
+
 Project::Project() {
     initMaster();
     addTrack("Track 1");
@@ -15,8 +30,7 @@ void Project::initMaster() {
     master_ = Track{};
     master_.id = kMasterTrackId;
     master_.name = "Master";
-    master_.volumeParam =
-        params_.create("Master Volume", ParamType::Float, {0.0f, 2.0f}, 1.0f);
+    createTrackParams(params_, master_, 1.0f, /*withSolo=*/false);
 }
 
 Track* Project::findTrack(TrackId id) {
@@ -56,15 +70,14 @@ Track* Project::insertTrack(TrackId id, std::string name) {
     track.id = id;
     track.name = std::move(name);
     track.color = static_cast<int>(tracks_.size()) % kTrackColorCount;
-    track.volumeParam = params_.create(track.name + " Volume", ParamType::Float, {0.0f, 2.0f}, 1.0f);
+    createTrackParams(params_, track, 1.0f, /*withSolo=*/true);
     tracks_.push_back(std::move(track));
     markChanged();
     return &tracks_.back();
 }
 
 Track* Project::insertTrackAt(Track track, std::size_t index, float volume) {
-    track.volumeParam =
-        params_.create(track.name + " Volume", ParamType::Float, {0.0f, 2.0f}, volume);
+    createTrackParams(params_, track, volume, /*withSolo=*/true);
     if (index > tracks_.size()) index = tracks_.size();
     auto it = tracks_.insert(tracks_.begin() + static_cast<std::ptrdiff_t>(index), std::move(track));
     markChanged();
