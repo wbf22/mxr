@@ -351,6 +351,14 @@ bool Project::moveClip(ClipId clipId, TrackId targetTrackId, double startBeats) 
     return true;
 }
 
+bool Project::updateClip(TrackId trackId, const Clip& clip) {
+    Clip* existing = findClip(trackId, clip.id);
+    if (!existing) return false;
+    *existing = clip;
+    markChanged();
+    return true;
+}
+
 bool Project::setInstrument(TrackId trackId, const PluginSlot& slot) {
     Track* track = findTrack(trackId);
     if (!track) return false;

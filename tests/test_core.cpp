@@ -21,6 +21,7 @@
 #include "core/commands/RemoveClipCommand.h"
 #include "core/commands/RemoveMidiNoteCommand.h"
 #include "core/commands/RemoveTrackCommand.h"
+#include "core/commands/SetClipCommand.h"
 #include "core/commands/SetInstrumentCommand.h"
 #include "core/commands/SetParamCommand.h"
 #include "core/commands/SetTempoCommand.h"
@@ -270,6 +271,39 @@ TEST_CASE("removing a midi note is undoable") {
     REQUIRE(project.findMidiNote(trackId, clipId, noteId) != nullptr);
     CHECK(project.findMidiNote(trackId, clipId, noteId)->pitch == 60);
     CHECK(project.findMidiNote(trackId, clipId, noteId)->startBeats == doctest::Approx(0.5));
+}
+
+TEST_CASE("trimming a clip is undoable and redoable") {
+    Project project;
+    const TrackId trackId = project.tracks().front().id;
+
+    UndoStack undo(project);
+    Clip clip;
+    clip.startBeats = 2.0;
+    clip.lengthBeats = 4.0;
+    undo.perform(std::make_unique<AddClipCommand>(trackId, clip));
+    const ClipId clipId = project.findTrack(trackId)->clips.front().id;
+
+    Clip trimmed = *project.findClip(trackId, clipId);
+    trimmed.startBeats = 3.0;
+    trimmed.lengthBeats = 2.0;
+    trimmed.offsetSeconds = 1.5;
+    undo.perform(std::make_unique<SetClipCommand>(trackId, trimmed));
+    const Clip* result = project.findClip(trackId, clipId);
+    REQUIRE(result != nullptr);
+    CHECK(result->startBeats == doctest::Approx(3.0));
+    CHECK(result->lengthBeats == doctest::Approx(2.0));
+    CHECK(result->offsetSeconds == doctest::Approx(1.5));
+
+    undo.undo();
+    const Clip* restored = project.findClip(trackId, clipId);
+    REQUIRE(restored != nullptr);
+    CHECK(restored->startBeats == doctest::Approx(2.0));
+    CHECK(restored->lengthBeats == doctest::Approx(4.0));
+    CHECK(restored->offsetSeconds == doctest::Approx(0.0));
+
+    undo.redo();
+    CHECK(project.findClip(trackId, clipId)->startBeats == doctest::Approx(3.0));
 }
 
 TEST_CASE("setting a track instrument is undoable") {

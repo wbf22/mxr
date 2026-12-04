@@ -34,6 +34,10 @@ struct Clip {
     std::string source;
     double startBeats = 0.0;
     double lengthBeats = 4.0;
+    // For audio clips: how far into the source the visible window begins (in
+    // seconds). Trimming the left edge increases this so the audio content stays
+    // at its original position in the timeline.
+    double offsetSeconds = 0.0;
     std::vector<MidiNote> notes;
 };
 

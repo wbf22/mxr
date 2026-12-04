@@ -287,7 +287,7 @@ bool saveProject(const Project& project, const Engine& engine, const std::string
         writeTrackPlugins(trackDir, track, engine);
 
         std::ofstream out(trackDir / "clips.csv");
-        out << "clip_id,name,type,file,start_beats,length_beats\n";
+        out << "clip_id,name,type,file,start_beats,length_beats,offset_seconds\n";
         for (const Clip& clip : track.clips) {
             std::string file;
             if (clip.type == ClipType::Midi) {
@@ -301,7 +301,8 @@ bool saveProject(const Project& project, const Engine& engine, const std::string
             }
             out << clip.id << "," << csvEscape(clip.name) << ","
                 << (clip.type == ClipType::Midi ? "midi" : "audio") << "," << csvEscape(file) << ","
-                << num(clip.startBeats) << "," << num(clip.lengthBeats) << "\n";
+                << num(clip.startBeats) << "," << num(clip.lengthBeats) << ","
+                << num(clip.offsetSeconds) << "\n";
         }
     }
 
@@ -391,6 +392,7 @@ bool loadProject(Project& project, Engine& engine, const std::string& directory,
             clip.type = row[2] == "midi" ? ClipType::Midi : ClipType::Audio;
             clip.startBeats = toDouble(row, 4, 0.0);
             clip.lengthBeats = toDouble(row, 5, 1.0);
+            if (row.size() >= 7) clip.offsetSeconds = toDouble(row, 6, 0.0);
 
             if (clip.type == ClipType::Midi) {
                 for (const auto& noteRow : readCsv(trackDir / row[3])) {

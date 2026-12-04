@@ -138,6 +138,23 @@ if(MXR_BUILD_PLUGINS)
     find_package(X11 REQUIRED)
     target_link_libraries(mxr_vst3 PRIVATE X11::X11)
   endif()
+
+  # CLAP hosting. The API is a header-only C ABI, so there is nothing to build
+  # beyond our own backend.
+  FetchContent_Declare(
+    clap
+    GIT_REPOSITORY https://github.com/free-audio/clap.git
+    GIT_TAG 1.2.10
+    GIT_SHALLOW TRUE
+  )
+  FetchContent_MakeAvailable(clap)
+
+  add_library(mxr_clap STATIC
+    src/plugins/clap/ClapModule.cpp
+    src/plugins/clap/ClapPluginHost.cpp
+    src/plugins/clap/ClapPluginInstance.cpp
+  )
+  target_link_libraries(mxr_clap PUBLIC mxr_core PRIVATE clap ${CMAKE_DL_LIBS})
 endif()
 
 if(MXR_BUILD_UI)
@@ -204,7 +221,7 @@ if(MXR_BUILD_UI)
   target_link_libraries(mxr PRIVATE mxr_core RmlUi::RmlUi glfw ${CMAKE_DL_LIBS})
 
   if(MXR_BUILD_PLUGINS)
-    target_compile_definitions(mxr PRIVATE MXR_HAVE_VST3=1)
-    target_link_libraries(mxr PRIVATE mxr_vst3)
+    target_compile_definitions(mxr PRIVATE MXR_HAVE_VST3=1 MXR_HAVE_CLAP=1)
+    target_link_libraries(mxr PRIVATE mxr_vst3 mxr_clap)
   endif()
 endif()

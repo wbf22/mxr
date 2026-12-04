@@ -139,6 +139,7 @@ public:
         if (!module) return false;
         module_ = module;
         instrument_ = isInstrument;
+        maxBlock_ = std::max(1, maxBlockSize);
 
         const VST3::Hosting::PluginFactory& factory = module_->getFactory();
         if (st::FUnknown* context = vst3PluginFactoryContext()) {
@@ -206,14 +207,47 @@ public:
         setup.sampleRate = sampleRate;
         if (processor_->setupProcessing(setup) != st::kResultOk) return false;
 
+        // Only activate the buses the plugin marks as default-active. Activating
+        // every aux bus and pointing them all at the same buffer lets a plugin
+        // clobber its main output with the silence it writes to unused buses.
         const st::int32 inputBuses = component_->getBusCount(vst::kAudio, vst::kInput);
         for (st::int32 i = 0; i < inputBuses; ++i) {
-            component_->activateBus(vst::kAudio, vst::kInput, i, true);
+            vst::BusInfo info{};
+            component_->getBusInfo(vst::kAudio, vst::kInput, i, info);
+            component_->activateBus(vst::kAudio, vst::kInput, i,
+                                    (info.flags & vst::BusInfo::kDefaultActive) != 0);
         }
-        const st::int32 outputBuses = component_->getBusCount(vst::kAudio, vst::kOutput);
-        for (st::int32 i = 0; i < outputBuses; ++i) {
+
+        numOutputBuses_ = component_->getBusCount(vst::kAudio, vst::kOutput);
+        const std::size_t outCount = static_cast<std::size_t>(std::max<st::int32>(0, numOutputBuses_));
+        outBusChannels_.assign(outCount, 0);
+        outBusActive_.assign(outCount, false);
+        outBusData_.assign(outCount, {});
+        outBusPtrs_.assign(outCount, {});
+        bool anyOutputActive = false;
+        for (st::int32 i = 0; i < numOutputBuses_; ++i) {
+            vst::BusInfo info{};
+            if (component_->getBusInfo(vst::kAudio, vst::kOutput, i, info) != st::kResultTrue) {
+                continue;
+            }
+            outBusChannels_[i] = info.channelCount;
+            outBusActive_[i] = (info.flags & vst::BusInfo::kDefaultActive) != 0;
+            anyOutputActive = anyOutputActive || outBusActive_[i];
+        }
+        if (!anyOutputActive && numOutputBuses_ > 0) {
+            outBusActive_[0] = true;
+        }
+        for (st::int32 i = 0; i < numOutputBuses_; ++i) {
+            if (!outBusActive_[i]) continue;
+            const st::int32 chans = std::max<st::int32>(1, outBusChannels_[i]);
+            outBusData_[i].assign(static_cast<std::size_t>(chans) * maxBlock_, 0.0f);
+            outBusPtrs_[i].resize(static_cast<std::size_t>(chans));
+            for (st::int32 c = 0; c < chans; ++c) {
+                outBusPtrs_[i][c] = outBusData_[i].data() + static_cast<std::size_t>(c) * maxBlock_;
+            }
             component_->activateBus(vst::kAudio, vst::kOutput, i, true);
         }
+
         const st::int32 eventBuses = component_->getBusCount(vst::kEvent, vst::kInput);
         for (st::int32 i = 0; i < eventBuses; ++i) {
             component_->activateBus(vst::kEvent, vst::kInput, i, true);
@@ -370,12 +404,20 @@ public:
                  int numFrames) override {
         if (!processor_ || numFrames <= 0) return;
 
-        float* buffers[2] = {channels[0], numChannels > 1 ? channels[1] : channels[0]};
+        float* inputBuffers[2] = {channels[0], numChannels > 1 ? channels[1] : channels[0]};
         for (st::int32 i = 0; i < processData_.numInputs; ++i) {
-            processData_.setChannelBuffers(vst::kInput, i, buffers, 2);
+            processData_.setChannelBuffers(vst::kInput, i, inputBuffers, 2);
         }
         for (st::int32 i = 0; i < processData_.numOutputs; ++i) {
-            processData_.setChannelBuffers(vst::kOutput, i, buffers, 2);
+            const bool active =
+                i < static_cast<st::int32>(outBusActive_.size()) && outBusActive_[i];
+            if (active && !outBusPtrs_[i].empty()) {
+                std::fill(outBusData_[i].begin(), outBusData_[i].end(), 0.0f);
+                processData_.setChannelBuffers(vst::kOutput, i, outBusPtrs_[i].data(),
+                                               static_cast<st::int32>(outBusPtrs_[i].size()));
+            } else {
+                processData_.setChannelBuffers(vst::kOutput, i, static_cast<float*>(nullptr));
+            }
         }
 
         processData_.numSamples = numFrames;
@@ -398,6 +440,23 @@ public:
         pc.state = ctx.playing ? vst::ProcessContext::kPlaying : 0;
 
         processor_->process(processData_);
+
+        // Mix the plugin's active output buses into the track buffer. Bus 0 is
+        // the main output; any extra (aux) buses are folded in.
+        std::fill(channels[0], channels[0] + numFrames, 0.0f);
+        if (numChannels > 1) std::fill(channels[1], channels[1] + numFrames, 0.0f);
+        for (st::int32 i = 0; i < processData_.numOutputs; ++i) {
+            const bool active =
+                i < static_cast<st::int32>(outBusActive_.size()) && outBusActive_[i];
+            if (!active || outBusData_[i].empty()) continue;
+            const float* data = outBusData_[i].data();
+            const bool stereo = outBusChannels_[i] > 1;
+            for (int f = 0; f < numFrames; ++f) channels[0][f] += data[f];
+            if (numChannels > 1) {
+                const float* right = stereo ? data + maxBlock_ : data;
+                for (int f = 0; f < numFrames; ++f) channels[1][f] += right[f];
+            }
+        }
 
         const st::int32 queueCount = outputParams_.getParameterCount();
         for (st::int32 q = 0; q < queueCount; ++q) {
@@ -447,6 +506,12 @@ private:
     Vst3Editor* editor_ = nullptr;
     bool editorOpen_ = false;
     vst::HostProcessData processData_;
+    st::int32 numOutputBuses_ = 0;
+    int maxBlock_ = 4096;
+    std::vector<std::vector<float>> outBusData_;
+    std::vector<std::vector<float*>> outBusPtrs_;
+    std::vector<st::int32> outBusChannels_;
+    std::vector<bool> outBusActive_;
     vst::ProcessContext processContext_;
     vst::ParameterChanges inputParams_;
     vst::ParameterChanges outputParams_;

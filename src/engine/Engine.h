@@ -29,6 +29,8 @@ struct RenderClip {
     std::shared_ptr<const AudioClipData> data;
     double startBeats = 0.0;
     double lengthBeats = 0.0;
+    // Seconds into the source where the visible window begins (left trim).
+    double offsetSeconds = 0.0;
     float gain = 1.0f;
 };
 
@@ -88,6 +90,11 @@ public:
     // re-enter their DSP. Returns false if there is no plan or nothing to render.
     using AudioSink = std::function<void(const float* interleaved, int frames)>;
     bool renderSong(double endBeats, const AudioSink& sink);
+
+    // Whether a hosted plugin instance can open a native editor. Returns true
+    // when the instance is not loaded yet (conservative; avoids hiding a valid
+    // editor before the first rebuild).
+    bool pluginHasEditor(std::uint64_t slotId) const;
 
     // Opens/closes a hosted plugin's native editor window (control thread).
     bool openPluginEditor(std::uint64_t slotId);
@@ -157,7 +164,9 @@ public:
     // monitored on the audio thread.
     void queueLocalMidi(const MidiEvent& event) { localMidi_.push(event); }
 
-    void setPluginHost(PluginHost* host) { pluginHost_ = host; }
+    void addPluginHost(PluginHost* host) {
+        if (host) pluginHosts_.push_back(host);
+    }
 
 private:
     static void dataCallback(ma_device* device, void* output, const void* input,
@@ -200,7 +209,7 @@ private:
     std::vector<std::pair<const RenderPlan*, std::uint64_t>> retired_;
     std::atomic<std::uint64_t> audioBlocks_{0};
 
-    PluginHost* pluginHost_ = nullptr;
+    std::vector<PluginHost*> pluginHosts_;
     std::map<std::uint64_t, std::unique_ptr<AudioNode>> pluginInstances_;
 
     MidiInput midiInput_;

@@ -38,6 +38,7 @@
 #include "core/commands/RemoveTrackCommand.h"
 #include "core/commands/SetInstrumentCommand.h"
 #include "core/commands/SetParamCommand.h"
+#include "core/commands/SetClipCommand.h"
 #include "core/commands/SetTempoCommand.h"
 #include "core/commands/SetTimeSignatureCommand.h"
 #include "core/commands/SetTrackColorCommand.h"
@@ -49,6 +50,9 @@
 
 #ifdef MXR_HAVE_VST3
 #include "plugins/vst3/Vst3PluginHost.h"
+#endif
+#ifdef MXR_HAVE_CLAP
+#include "plugins/clap/ClapPluginHost.h"
 #endif
 
 namespace mxr {
@@ -210,9 +214,12 @@ App::App(Project& project, Engine& engine)
     : project_(project), engine_(engine), undo_(project) {
     instance_ = this;
 #ifdef MXR_HAVE_VST3
-    pluginHost_ = std::make_unique<Vst3PluginHost>();
+    pluginHosts_.push_back(std::make_unique<Vst3PluginHost>());
 #endif
-    engine_.setPluginHost(pluginHost_.get());
+#ifdef MXR_HAVE_CLAP
+    pluginHosts_.push_back(std::make_unique<ClapPluginHost>());
+#endif
+    for (auto& host : pluginHosts_) engine_.addPluginHost(host.get());
 }
 
 App::~App() { shutdown(); }
@@ -971,28 +978,29 @@ void App::rebuildTimeline() {
             }
 
             Rml::Element* clipRaw = element.get();
-            if (clip.type == ClipType::Midi) {
-                const double clipLen = std::max(clip.lengthBeats, 0.001);
-                for (const MidiNote& note : clip.notes) {
-                    Rml::ElementPtr noteEl = document_->CreateElement("div");
-                    noteEl->SetClass("clip-note", true);
-                    const double left = std::clamp(note.startBeats / clipLen, 0.0, 1.0) * 100.0;
-                    const double width = std::clamp(note.lengthBeats / clipLen, 0.02, 1.0) * 100.0;
-                    const double pitchT =
-                        std::clamp((note.pitch - 36.0) / (84.0 - 36.0), 0.0, 1.0);
-                    noteEl->SetProperty("left", pct(left));
-                    noteEl->SetProperty("width", pct(width));
-                    noteEl->SetProperty("top", pct((1.0 - pitchT) * 78.0 + 6.0));
-                    clipRaw->AppendChild(std::move(noteEl));
-                }
-            } else {
-                appendWaveform(clipRaw, clip);
-            }
+            Rml::ElementPtr content = document_->CreateElement("div");
+            content->SetClass("clip-content", true);
+            buildClipContent(content.get(), clip);
+            clipRaw->AppendChild(std::move(content));
 
             Rml::ElementPtr label = document_->CreateElement("span");
             label->SetClass("clip-label", true);
             label->SetInnerRML(clip.name);
             clipRaw->AppendChild(std::move(label));
+
+            Rml::ElementPtr left = document_->CreateElement("div");
+            left->SetClass("clip-handle", true);
+            left->SetClass("left", true);
+            left->SetId("clipl:" + std::to_string(track.id) + ":" + std::to_string(clip.id));
+            left->AddEventListener("mousedown", this);
+            clipRaw->AppendChild(std::move(left));
+
+            Rml::ElementPtr right = document_->CreateElement("div");
+            right->SetClass("clip-handle", true);
+            right->SetClass("right", true);
+            right->SetId("clipr:" + std::to_string(track.id) + ":" + std::to_string(clip.id));
+            right->AddEventListener("mousedown", this);
+            clipRaw->AppendChild(std::move(right));
 
             laneRaw->AppendChild(std::move(element));
         }
@@ -1098,7 +1106,7 @@ Rml::ElementPtr App::buildTrackHeader(const Track& track, bool is_master) {
         sourceLabelEl->SetInnerRML(sourceLabel);
         source->AppendChild(std::move(sourceLabelEl));
         source->AddEventListener("mousedown", this);
-        if (track.instrument) {
+        if (track.instrument && engine_.pluginHasEditor(track.instrument->id)) {
             Rml::ElementPtr open = document_->CreateElement("span");
             open->SetClass("slot-open", true);
             open->SetId("editinst:" + std::to_string(track.id));
@@ -1120,12 +1128,14 @@ Rml::ElementPtr App::buildTrackHeader(const Track& track, bool is_master) {
         insert->AppendChild(std::move(insertLabel));
         insert->AddEventListener("mousedown", this);
 
-        Rml::ElementPtr open = document_->CreateElement("span");
-        open->SetClass("slot-open", true);
-        open->SetId("editplugin:" + std::to_string(track.id) + ":" + std::to_string(slot.id));
-        open->SetInnerRML("open");
-        open->AddEventListener("mousedown", this);
-        insert->AppendChild(std::move(open));
+        if (engine_.pluginHasEditor(slot.id)) {
+            Rml::ElementPtr open = document_->CreateElement("span");
+            open->SetClass("slot-open", true);
+            open->SetId("editplugin:" + std::to_string(track.id) + ":" + std::to_string(slot.id));
+            open->SetInnerRML("open");
+            open->AddEventListener("mousedown", this);
+            insert->AppendChild(std::move(open));
+        }
 
         header->AppendChild(std::move(insert));
     }
@@ -1446,6 +1456,111 @@ void App::endDrag() {
     dragMode_ = DragMode::None;
     dragElement_ = nullptr;
     dragLane_ = nullptr;
+}
+
+void App::beginClipResize(Rml::Element* element, float mouse_x, int edge) {
+    const Rml::String& id = element->GetId();
+    const std::size_t first = id.find(':');
+    const std::size_t second = (first == Rml::String::npos) ? Rml::String::npos
+                                                            : id.find(':', first + 1);
+    if (first == Rml::String::npos || second == Rml::String::npos) return;
+
+    TrackId trackId = 0;
+    ClipId clipId = 0;
+    try {
+        trackId = std::stoull(id.substr(first + 1, second - first - 1));
+        clipId = std::stoull(id.substr(second + 1));
+    } catch (...) {
+        return;
+    }
+
+    const Clip* clip = project_.findClip(trackId, clipId);
+    if (!clip) return;
+
+    selectedClips_.clear();
+    selectedTrack_ = trackId;
+    selectedClip_ = clipId;
+    refreshClipSelection();
+
+    clipResizeTrack_ = trackId;
+    clipResizeClip_ = clipId;
+    clipResizeElement_ = element->GetParentNode();
+    clipResizeLane_ = clipResizeElement_ ? clipResizeElement_->GetParentNode() : nullptr;
+    clipResizeContent_ =
+        clipResizeElement_ ? clipResizeElement_->QuerySelector(".clip-content") : nullptr;
+    clipResizeOriginal_ = *clip;
+    clipResizePending_ = *clip;
+    dragMode_ = edge == 1 ? DragMode::ClipResizeLeft : DragMode::ClipResizeRight;
+    (void)mouse_x;
+}
+
+void App::updateClipResize(float mouse_x) {
+    if ((dragMode_ != DragMode::ClipResizeLeft && dragMode_ != DragMode::ClipResizeRight) ||
+        !clipResizeElement_) {
+        return;
+    }
+
+    const double laneLeft = clipResizeLane_ ? clipResizeLane_->GetAbsoluteLeft() : 0.0;
+    const double mouseBeat = snap(xToBeat(mouse_x - laneLeft));
+    const Clip& original = clipResizeOriginal_;
+    const double originalEnd = original.startBeats + original.lengthBeats;
+
+    Clip updated = original;
+    if (dragMode_ == DragMode::ClipResizeRight) {
+        const double end = std::max(mouseBeat, original.startBeats + kSnapBeats);
+        updated.lengthBeats = end - original.startBeats;
+    } else {
+        const double start =
+            std::clamp(mouseBeat, 0.0, std::max(0.0, originalEnd - kSnapBeats));
+        const double delta = start - original.startBeats;
+        updated.startBeats = start;
+        updated.lengthBeats = std::max(kSnapBeats, originalEnd - start);
+        if (updated.type == ClipType::Midi) {
+            // Keep note positions fixed in the timeline by rebasing them on the
+            // new clip start.
+            for (MidiNote& note : updated.notes) note.startBeats -= delta;
+        } else {
+            // Slide the source window by the same amount so the audio content
+            // stays at its original timeline position. A negative offset (left
+            // expansion before the source start) simply yields silence there.
+            updated.offsetSeconds =
+                original.offsetSeconds + (timeAt(project_.tempoChanges(), start) -
+                                          timeAt(project_.tempoChanges(), original.startBeats));
+        }
+    }
+
+    const bool unchanged = updated.startBeats == clipResizePending_.startBeats &&
+                           updated.lengthBeats == clipResizePending_.lengthBeats &&
+                           updated.offsetSeconds == clipResizePending_.offsetSeconds;
+    clipResizePending_ = updated;
+    if (unchanged) return;
+
+    clipResizeElement_->SetProperty("left", px(beatToX(updated.startBeats)));
+    clipResizeElement_->SetProperty(
+        "width", px(beatToX(updated.startBeats + updated.lengthBeats) - beatToX(updated.startBeats)));
+
+    if (clipResizeContent_) {
+        clipResizeContent_->SetInnerRML("");
+        buildClipContent(clipResizeContent_, updated);
+    }
+}
+
+void App::endClipResize() {
+    if (dragMode_ != DragMode::ClipResizeLeft && dragMode_ != DragMode::ClipResizeRight) return;
+
+    const bool changed = clipResizePending_.startBeats != clipResizeOriginal_.startBeats ||
+                         clipResizePending_.lengthBeats != clipResizeOriginal_.lengthBeats ||
+                         clipResizePending_.offsetSeconds != clipResizeOriginal_.offsetSeconds;
+    if (changed && clipResizeClip_ != 0) {
+        undo_.perform(std::make_unique<SetClipCommand>(clipResizeTrack_, clipResizePending_));
+    }
+
+    clipResizeTrack_ = 0;
+    clipResizeClip_ = 0;
+    clipResizeElement_ = nullptr;
+    clipResizeContent_ = nullptr;
+    clipResizeLane_ = nullptr;
+    dragMode_ = DragMode::None;
 }
 
 void App::addTrack() {
@@ -2381,16 +2496,21 @@ void App::handleGridDoubleClick(Rml::Element* target, float mouse_x, float mouse
 }
 
 void App::scanPlugins() {
-    if (!pluginHost_) {
+    if (pluginHosts_.empty()) {
         model_.plugin_status = "Plugins: disabled";
     } else {
-        pluginHost_->scan();
-        scannedPlugins_ = pluginHost_->plugins();
-        std::printf("mxr: found %zu VST3 plugin(s)\n", scannedPlugins_.size());
+        scannedPlugins_.clear();
+        for (auto& host : pluginHosts_) {
+            host->scan();
+            const std::vector<PluginInfo>& found = host->plugins();
+            scannedPlugins_.insert(scannedPlugins_.end(), found.begin(), found.end());
+        }
+        std::printf("mxr: found %zu plugin(s)\n", scannedPlugins_.size());
         for (const PluginInfo& info : scannedPlugins_) {
-            std::printf("mxr:   [%s] %s (%s)\n         uid=%s\n         path=%s\n",
+            std::printf("mxr:   [%s] %s (%s) [%s]\n         uid=%s\n         path=%s\n",
                         info.isInstrument ? "inst" : "fx", info.name.c_str(),
-                        info.vendor.c_str(), info.uid.c_str(), info.path.c_str());
+                        info.vendor.c_str(), info.format.c_str(), info.uid.c_str(),
+                        info.path.c_str());
         }
         model_.plugin_status = "Plugins: " + std::to_string(scannedPlugins_.size());
     }
@@ -2535,8 +2655,8 @@ void App::buildBrowserList() {
     if (scannedPlugins_.empty()) {
         Rml::ElementPtr empty = document_->CreateElement("div");
         empty->SetClass("sw-empty", true);
-        empty->SetInnerRML(pluginHost_ ? "No plugins found. Use Scan Plugins."
-                                       : "Plugin hosting disabled");
+        empty->SetInnerRML(!pluginHosts_.empty() ? "No plugins found. Use Scan Plugins."
+                                                 : "Plugin hosting disabled");
         swList_->AppendChild(std::move(empty));
         return;
     }
@@ -2955,17 +3075,59 @@ void App::buildKeyboard() {
     keyboardKeys_->SetProperty("width", px(whiteCount * keyWidth));
 }
 
+void App::buildClipContent(Rml::Element* content, const Clip& clip) {
+    if (clip.type == ClipType::Midi) {
+        const double clipLen = std::max(clip.lengthBeats, 0.001);
+        for (const MidiNote& note : clip.notes) {
+            const double noteStart = std::clamp(note.startBeats, 0.0, clipLen);
+            const double noteEnd = std::clamp(note.startBeats + note.lengthBeats, 0.0, clipLen);
+            if (noteEnd - noteStart <= 1e-6) continue;
+
+            Rml::ElementPtr noteEl = document_->CreateElement("div");
+            noteEl->SetClass("clip-note", true);
+            const double pitchT = std::clamp((note.pitch - 36.0) / (84.0 - 36.0), 0.0, 1.0);
+            noteEl->SetProperty("left", pct(noteStart / clipLen * 100.0));
+            noteEl->SetProperty("width", pct(std::max(0.4, (noteEnd - noteStart) / clipLen * 100.0)));
+            noteEl->SetProperty("top", pct((1.0 - pitchT) * 78.0 + 6.0));
+            content->AppendChild(std::move(noteEl));
+        }
+        return;
+    }
+
+    appendWaveform(content, clip);
+}
+
 void App::appendWaveform(Rml::Element* clip_element, const Clip& clip) {
     const std::vector<float>& peaks = peaksForSource(clip.source);
     if (peaks.empty()) return;
+    const double assetSeconds = engine_.assetDurationSeconds(clip.source);
+    if (assetSeconds <= 0.0) return;
 
+    const double windowLen =
+        clip.lengthBeats > 0.0
+            ? (beatToX(clip.startBeats + clip.lengthBeats) - beatToX(clip.startBeats)) /
+                  pixelsPerSecond_
+            : 0.0;
+    if (windowLen <= 0.0) return;
+
+    const double windowStart = clip.offsetSeconds;
+    const double windowEnd = windowStart + windowLen;
     const int bars = static_cast<int>(peaks.size());
+    const double barSeconds = assetSeconds / bars;
+
     for (int i = 0; i < bars; ++i) {
+        const double barStart = i * barSeconds;
+        const double barEnd = barStart + barSeconds;
+        if (barEnd <= windowStart || barStart >= windowEnd) continue;
+
+        const double f0 = (std::max(barStart, windowStart) - windowStart) / windowLen;
+        const double f1 = (std::min(barEnd, windowEnd) - windowStart) / windowLen;
+
         Rml::ElementPtr bar = document_->CreateElement("div");
         bar->SetClass("clip-wave", true);
         const double amplitude = std::clamp(static_cast<double>(peaks[i]), 0.0, 1.0);
-        bar->SetProperty("left", pct(100.0 * i / bars));
-        bar->SetProperty("width", pct(100.0 / bars));
+        bar->SetProperty("left", pct(f0 * 100.0));
+        bar->SetProperty("width", pct(std::max(0.1, (f1 - f0) * 100.0)));
         bar->SetProperty("top", pct((1.0 - amplitude) * 50.0));
         bar->SetProperty("height", pct(amplitude * 100.0));
         clip_element->AppendChild(std::move(bar));
@@ -3401,6 +3563,12 @@ void App::ProcessEvent(Rml::Event& event) {
             } catch (...) {
             }
             event.StopPropagation();
+        } else if (id.rfind("clipl:", 0) == 0) {
+            beginClipResize(element, mouse_x, 1);
+            event.StopPropagation();
+        } else if (id.rfind("clipr:", 0) == 0) {
+            beginClipResize(element, mouse_x, 2);
+            event.StopPropagation();
         } else if (id.rfind("clip:", 0) == 0) {
             beginClipDrag(element, mouse_x);
         } else if (id.rfind("fader:", 0) == 0) {
@@ -3473,6 +3641,8 @@ void App::ProcessEvent(Rml::Event& event) {
         } else if (dragMode_ == DragMode::TimelineScroll) {
             updateTimelineScrollDrag(move_x);
             event.StopPropagation();
+        } else if (dragMode_ == DragMode::ClipResizeLeft || dragMode_ == DragMode::ClipResizeRight) {
+            updateClipResize(move_x);
         } else if (dragMode_ != DragMode::None) {
             const bool alt = event.GetParameter<int>("alt_key", 0) != 0;
             updateDrag(move_x, move_y, !alt);
@@ -3482,6 +3652,11 @@ void App::ProcessEvent(Rml::Event& event) {
         if (dragMode_ == DragMode::MidiMove || dragMode_ == DragMode::MidiResizeLeft ||
             dragMode_ == DragMode::MidiResizeRight) {
             endNoteDrag();
+            event.StopPropagation();
+            return;
+        }
+        if (dragMode_ == DragMode::ClipResizeLeft || dragMode_ == DragMode::ClipResizeRight) {
+            endClipResize();
             event.StopPropagation();
             return;
         }

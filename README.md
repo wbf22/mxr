@@ -1,4 +1,38 @@
 # mxr
 
-MXR is a open source DAW without paid features. It's designed to be simple and frictionless to use. 
+MXR is a open source DAW without paid features. We tried our best to make it simple and frictionless to use. 
 
+Features:
+- record audio
+- record midi with midi instruments
+- midi note editor
+- quantize midi notes
+- VST3 and Clap plugin support for both instruments and effects
+- duplicate, edit, copy, audio and midi clips
+- plugin chains per track
+- metronome and count in
+- color tracks
+
+Known Limitations
+- only VST3 and Clap plugins are supported currently
+- no recording midi or audio from multiple sources at the same time
+
+If you really like mxr and would like to support us here's our github sponsers link https://github.com/sponsors/wbf22
+
+
+## Getting Started
+
+When you first open a project you'll probably want to get setup with your audio and midi inputs. MXR automatically detects those on your system and puts them in drop down on the top. All you need to do is select the device you want to use. 
+
+Then you will probably want to install some VST or CLAP plugins on your device. Some of our favorites can be downloaded here:
+
+Synths and Instruments
+- https://vital.audio/#getvital
+- https://surge-synthesizer.github.io/downloads/
+- https://decomposer.de/sitala/#downloads
+
+Effects
+- https://github.com/michaelwillis/dragonfly-reverb/releases/tag/3.2.10
+- https://lsp-plug.in/?page=download
+
+After doing so you can click on the source or 'add plugin' button on a track, and hit the 'scan plugins' button in the dialog to rescan.

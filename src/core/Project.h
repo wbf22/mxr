@@ -102,6 +102,8 @@ public:
     bool addClip(TrackId trackId, const Clip& clip);
     bool removeClip(TrackId trackId, ClipId clipId);
     bool moveClip(ClipId clipId, TrackId targetTrackId, double startBeats);
+    // Replaces a clip in place (matched by id), e.g. to trim its bounds.
+    bool updateClip(TrackId trackId, const Clip& clip);
 
     bool setInstrument(TrackId trackId, const PluginSlot& slot);
     bool removeInstrument(TrackId trackId);

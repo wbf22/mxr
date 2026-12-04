@@ -59,6 +59,8 @@ private:
         None,
         Seek,
         Clip,
+        ClipResizeLeft,
+        ClipResizeRight,
         Fader,
         MidiMove,
         MidiResizeLeft,
@@ -103,6 +105,9 @@ private:
 
     void beginSeek(float mouse_x, bool snap);
     void beginClipDrag(Rml::Element* element, float mouse_x);
+    void beginClipResize(Rml::Element* element, float mouse_x, int edge);
+    void updateClipResize(float mouse_x);
+    void endClipResize();
     void beginFaderDrag(Rml::Element* element, float mouse_x);
     void updateDrag(float mouse_x, float mouse_y, bool snapSeek);
     void updateFader(float mouse_x);
@@ -140,6 +145,7 @@ private:
     void keyboardNoteOff(int pitch);
     void releaseKeyboardNotes();
     void toggleKeyboard();
+    void buildClipContent(Rml::Element* content, const Clip& clip);
     void appendWaveform(Rml::Element* clip_element, const Clip& clip);
     const std::vector<float>& peaksForSource(const std::string& source);
     std::vector<float> computeWaveformPeaks(const AudioClipData& data, std::size_t max_bars);
@@ -198,7 +204,7 @@ private:
     Project& project_;
     Engine& engine_;
     UndoStack undo_;
-    std::unique_ptr<PluginHost> pluginHost_;
+    std::vector<std::unique_ptr<PluginHost>> pluginHosts_;
 
     UiModel model_;
 
@@ -341,6 +347,14 @@ private:
     double dragPendingStart_ = 0.0;
     TrackId dragTargetTrack_ = 0;
     bool dragToNewTrack_ = false;
+
+    TrackId clipResizeTrack_ = 0;
+    ClipId clipResizeClip_ = 0;
+    Rml::Element* clipResizeElement_ = nullptr;
+    Rml::Element* clipResizeContent_ = nullptr;
+    Rml::Element* clipResizeLane_ = nullptr;
+    Clip clipResizeOriginal_;
+    Clip clipResizePending_;
 
     ParamId faderParam_ = kInvalidParamId;
     TrackId faderTrack_ = 0;

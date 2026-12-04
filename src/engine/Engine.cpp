@@ -229,10 +229,12 @@ void Engine::renderTrackSources(const RenderTrack& track, const std::vector<Temp
         const std::size_t assetFrames = clip.data->frameCount();
         const int assetChannels = clip.data->channels;
         const float gain = clip.gain;
+        const double offsetFrames = clip.offsetSeconds * sampleRate_;
 
         for (long long i = firstSample; i < lastSample; ++i) {
             const long long assetFrame =
-                static_cast<long long>(std::floor(static_cast<double>(i) - clipStartFrames));
+                static_cast<long long>(std::floor(static_cast<double>(i) - clipStartFrames +
+                                                  offsetFrames));
             if (assetFrame < 0 || static_cast<std::size_t>(assetFrame) >= assetFrames) continue;
 
             const float* src =
@@ -743,17 +745,19 @@ void Engine::rebuildPlan(const Project& project) {
     // Instances outlive removal: old plans may still reference them for a callback.
     auto ensureInstance = [&](const PluginSlot& slot, bool isInstrument) -> AudioNode* {
         auto it = pluginInstances_.find(slot.id);
-        if (it == pluginInstances_.end() && pluginHost_) {
+        if (it == pluginInstances_.end()) {
             PluginInfo info;
             info.id = slot.pluginId;
             info.name = slot.name;
-            info.format = "VST3";
             info.path = slot.path;
             info.uid = slot.uid;
             info.isInstrument = isInstrument;
-            auto instance = pluginHost_->createInstance(info, sampleRate_, kScratchFrames);
-            if (instance) {
-                it = pluginInstances_.emplace(slot.id, std::move(instance)).first;
+            for (PluginHost* host : pluginHosts_) {
+                auto instance = host->createInstance(info, sampleRate_, kScratchFrames);
+                if (instance) {
+                    it = pluginInstances_.emplace(slot.id, std::move(instance)).first;
+                    break;
+                }
             }
         }
         return it != pluginInstances_.end() ? it->second.get() : nullptr;
@@ -768,12 +772,20 @@ void Engine::rebuildPlan(const Project& project) {
 
         for (const Clip& clip : track.clips) {
             if (clip.type == ClipType::Midi) {
+                const double windowStart = clip.startBeats;
+                const double windowEnd = clip.startBeats + clip.lengthBeats;
                 for (const MidiNote& note : clip.notes) {
+                    double noteStart = clip.startBeats + note.startBeats;
+                    double noteEnd = noteStart + note.lengthBeats;
+                    if (noteEnd <= windowStart + 1e-9 || noteStart >= windowEnd - 1e-9) continue;
+                    noteStart = std::max(noteStart, windowStart);
+                    noteEnd = std::min(noteEnd, windowEnd);
+
                     RenderMidiNote renderNote;
                     renderNote.pitch = note.pitch;
                     renderNote.velocity = note.velocity > 0.0f ? note.velocity : 1.0f;
-                    renderNote.startBeats = clip.startBeats + note.startBeats;
-                    renderNote.lengthBeats = note.lengthBeats;
+                    renderNote.startBeats = noteStart;
+                    renderNote.lengthBeats = std::max(0.001, noteEnd - noteStart);
                     renderTrack->notes.push_back(renderNote);
                 }
                 continue;
@@ -786,6 +798,7 @@ void Engine::rebuildPlan(const Project& project) {
             renderClip.data = std::move(data);
             renderClip.startBeats = clip.startBeats;
             renderClip.lengthBeats = clip.lengthBeats;
+            renderClip.offsetSeconds = clip.offsetSeconds;
             renderClip.gain = 1.0f;
             renderTrack->clips.push_back(std::move(renderClip));
         }
@@ -820,6 +833,12 @@ void Engine::rebuildPlan(const Project& project) {
         retired_.emplace_back(old, generation);
     }
     collectGarbage(generation);
+}
+
+bool Engine::pluginHasEditor(std::uint64_t slotId) const {
+    auto it = pluginInstances_.find(slotId);
+    if (it == pluginInstances_.end()) return true;
+    return it->second->hasEditor();
 }
 
 bool Engine::openPluginEditor(std::uint64_t slotId) {
