@@ -96,6 +96,15 @@ public:
     // or already has that color.
     bool setTrackColor(TrackId id, int color);
 
+    // Routes a track's post-fader output into another track or the master bus.
+    // Returns false if the track is missing, the destination does not exist, or
+    // the change would create a feedback cycle.
+    bool setTrackOutput(TrackId id, TrackId output);
+    // Whether routing `from`'s output into `to` is legal: `to` must be the
+    // master bus or an existing track, must differ from `from`, and must not
+    // already feed (directly or transitively) into `from`.
+    bool canRoute(TrackId from, TrackId to) const;
+
     // Removes all tracks/parameters and resets transport. Used when loading.
     void clear();
 

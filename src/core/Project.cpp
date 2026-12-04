@@ -89,6 +89,34 @@ bool Project::setTrackColor(TrackId id, int color) {
     return true;
 }
 
+bool Project::setTrackOutput(TrackId id, TrackId output) {
+    Track* track = findTrack(id);
+    if (!track || id == kMasterTrackId) return false;
+    if (output != kMasterTrackId && !findTrack(output)) return false;
+    if (output == track->output || !canRoute(id, output)) return false;
+    track->output = output;
+    markChanged();
+    return true;
+}
+
+bool Project::canRoute(TrackId from, TrackId to) const {
+    if (from == to) return false;
+    if (to == kMasterTrackId) return from != kMasterTrackId;
+    if (from == kMasterTrackId) return false;
+    if (!findTrack(from) || !findTrack(to)) return false;
+
+    // Walk the chain starting at `to`; reaching `from` means the edge closes a
+    // cycle. A missing/unknown destination terminates safely at the master.
+    TrackId current = to;
+    while (current != kMasterTrackId) {
+        if (current == from) return false;
+        const Track* track = findTrack(current);
+        if (!track) break;
+        current = track->output;
+    }
+    return true;
+}
+
 void Project::clear() {
     tracks_.clear();
     params_.clear();

@@ -318,6 +318,64 @@ void Engine::renderInstrumentMidi(const RenderTrack& track, const std::vector<Te
     if (count > 0) track.instrument->processMidi(ctx, events, count);
 }
 
+void Engine::processTrack(const RenderPlan& plan, std::size_t index,
+                          const std::vector<TempoChange>& tempoMap, double segmentStartSeconds,
+                          int count, const ProcessContext& ctx, bool renderTimeline,
+                          bool injectLiveMidi) {
+    if (index >= plan.tracks.size() || index >= plan.buses.size()) return;
+
+    RenderTrack& track = *plan.tracks[index];
+    float* bus = plan.buses[index].data();
+    float* scratch[kScratchChannels] = {scratch_[0].data(), scratch_[1].data()};
+
+    std::memset(scratch[0], 0, sizeof(float) * static_cast<std::size_t>(count));
+    std::memset(scratch[1], 0, sizeof(float) * static_cast<std::size_t>(count));
+
+    if (track.instrument) {
+        if (injectLiveMidi && liveMidiCount_ > 0 &&
+            track.id == armedTrack_.load(std::memory_order_acquire)) {
+            track.instrument->processMidi(ctx, liveMidi_, liveMidiCount_);
+        }
+        if (renderTimeline) {
+            renderInstrumentMidi(track, tempoMap, segmentStartSeconds, count, ctx);
+        }
+        track.instrument->process(ctx, scratch, kScratchChannels, count);
+    }
+
+    if (renderTimeline) {
+        renderTrackSources(track, tempoMap, segmentStartSeconds, count, scratch,
+                           track.instrument == nullptr);
+    }
+
+    // The bus already holds output routed in from upstream tracks; sum this
+    // track's own sources on top so the insert chain processes the full signal.
+    for (int i = 0; i < count; ++i) {
+        bus[i] += scratch[0][i];
+        bus[kScratchFrames + i] += scratch[1][i];
+    }
+
+    float* busChannels[kScratchChannels] = {bus, bus + kScratchFrames};
+    for (AudioNode* insert : track.inserts) {
+        if (insert) insert->process(ctx, busChannels, kScratchChannels, count);
+    }
+
+    const float gain = track.gain.load(std::memory_order_relaxed);
+    float* dstL;
+    float* dstR;
+    if (track.outputIndex >= 0 && static_cast<std::size_t>(track.outputIndex) < plan.buses.size()) {
+        float* dst = plan.buses[static_cast<std::size_t>(track.outputIndex)].data();
+        dstL = dst;
+        dstR = dst + kScratchFrames;
+    } else {
+        dstL = masterScratch_[0].data();
+        dstR = masterScratch_[1].data();
+    }
+    for (int i = 0; i < count; ++i) {
+        dstL[i] += bus[i] * gain;
+        dstR[i] += bus[kScratchFrames + i] * gain;
+    }
+}
+
 void Engine::renderIdle(float* interleaved, int channels, int frames) {
     const RenderPlan* plan = plan_.load(std::memory_order_acquire);
     if (!plan) return;
@@ -330,54 +388,32 @@ void Engine::renderIdle(float* interleaved, int channels, int frames) {
 
     for (int base = 0; base < frames; base += kScratchFrames) {
         const int count = std::min(kScratchFrames, frames - base);
-        float* scratch[kScratchChannels] = {scratch_[0].data(), scratch_[1].data()};
 
         std::memset(masterScratch_[0].data(), 0, sizeof(float) * static_cast<std::size_t>(count));
         std::memset(masterScratch_[1].data(), 0, sizeof(float) * static_cast<std::size_t>(count));
-
-        for (const auto& track : plan->tracks) {
-            if (!track->instrument && track->inserts.empty()) continue;
-
-            std::memset(scratch[0], 0, sizeof(float) * static_cast<std::size_t>(count));
-            std::memset(scratch[1], 0, sizeof(float) * static_cast<std::size_t>(count));
-
-            ProcessContext ctx;
-            ctx.sampleRate = sampleRate_;
-            ctx.blockSize = count;
-            ctx.positionBeats = positionBeats;
-            ctx.beatsPerBlock = framesPerBeat > 0.0 ? count / framesPerBeat : 0.0;
-            ctx.tempo = tempo;
-            ctx.samplePosition = blockStartFrame + base;
-            ctx.playing = false;
-
-            if (track->instrument) {
-                if (base == 0 && liveMidiCount_ > 0 &&
-                    track->id == armedTrack_.load(std::memory_order_acquire)) {
-                    track->instrument->processMidi(ctx, liveMidi_, liveMidiCount_);
-                }
-                track->instrument->process(ctx, scratch, kScratchChannels, count);
-            }
-            for (AudioNode* insert : track->inserts) {
-                if (insert) insert->process(ctx, scratch, kScratchChannels, count);
-            }
-
-            const float gain = track->gain.load(std::memory_order_relaxed);
-            for (int i = 0; i < count; ++i) {
-                masterScratch_[0][i] += scratch[0][i] * gain;
-                masterScratch_[1][i] += scratch[1][i] * gain;
-            }
+        for (auto& bus : plan->buses) {
+            std::memset(bus.data(), 0, sizeof(float) * static_cast<std::size_t>(count));
+            std::memset(bus.data() + kScratchFrames, 0,
+                        sizeof(float) * static_cast<std::size_t>(count));
         }
 
-        ProcessContext masterCtx;
-        masterCtx.sampleRate = sampleRate_;
-        masterCtx.blockSize = count;
-        masterCtx.positionBeats = positionBeats;
-        masterCtx.beatsPerBlock = framesPerBeat > 0.0 ? count / framesPerBeat : 0.0;
-        masterCtx.tempo = tempo;
-        masterCtx.samplePosition = blockStartFrame + base;
-        masterCtx.playing = false;
+        ProcessContext ctx;
+        ctx.sampleRate = sampleRate_;
+        ctx.blockSize = count;
+        ctx.positionBeats = positionBeats;
+        ctx.beatsPerBlock = framesPerBeat > 0.0 ? count / framesPerBeat : 0.0;
+        ctx.tempo = tempo;
+        ctx.samplePosition = blockStartFrame + base;
+        ctx.playing = false;
+
+        // Instruments stay live while stopped; timeline clips are not played.
+        for (std::size_t index : plan->order) {
+            processTrack(*plan, index, tempoMap, 0.0, count, ctx, /*renderTimeline=*/false,
+                         /*injectLiveMidi=*/base == 0);
+        }
+
         applyMaster(plan, interleaved + static_cast<std::size_t>(base) * channels, channels,
-                    count, masterCtx);
+                    count, ctx);
     }
 }
 
@@ -412,36 +448,32 @@ void Engine::flushNotesOff(float* interleaved, int channels, int frames) {
     if (!plan || frames <= 0) return;
 
     const int count = std::min(frames, kScratchFrames);
-    float* scratch[kScratchChannels] = {scratch_[0].data(), scratch_[1].data()};
     const double tempo = tempoAt(plan->tempoMap, project_.transport().positionBeats.load());
 
     std::memset(masterScratch_[0].data(), 0, sizeof(float) * static_cast<std::size_t>(count));
     std::memset(masterScratch_[1].data(), 0, sizeof(float) * static_cast<std::size_t>(count));
-
-    ProcessContext masterCtx;
-    masterCtx.sampleRate = sampleRate_;
-    masterCtx.blockSize = count;
-    masterCtx.tempo = tempo;
-    masterCtx.playing = false;
-
-    for (const auto& track : plan->tracks) {
-        if (!track->instrument) continue;
-
-        track->instrument->allNotesOff();
-        std::memset(scratch[0], 0, sizeof(float) * static_cast<std::size_t>(count));
-        std::memset(scratch[1], 0, sizeof(float) * static_cast<std::size_t>(count));
-
-        ProcessContext ctx = masterCtx;
-        track->instrument->process(ctx, scratch, kScratchChannels, count);
-
-        const float gain = track->gain.load(std::memory_order_relaxed);
-        for (int i = 0; i < count; ++i) {
-            masterScratch_[0][i] += scratch[0][i] * gain;
-            masterScratch_[1][i] += scratch[1][i] * gain;
-        }
+    for (auto& bus : plan->buses) {
+        std::memset(bus.data(), 0, sizeof(float) * static_cast<std::size_t>(count));
+        std::memset(bus.data() + kScratchFrames, 0,
+                    sizeof(float) * static_cast<std::size_t>(count));
     }
 
-    applyMaster(plan, interleaved, channels, count, masterCtx);
+    ProcessContext ctx;
+    ctx.sampleRate = sampleRate_;
+    ctx.blockSize = count;
+    ctx.tempo = tempo;
+    ctx.playing = false;
+
+    for (const auto& track : plan->tracks) {
+        if (track->instrument) track->instrument->allNotesOff();
+    }
+    // Let the release tails flow through the same routing/inserts.
+    for (std::size_t index : plan->order) {
+        processTrack(*plan, index, plan->tempoMap, 0.0, count, ctx, /*renderTimeline=*/false,
+                     /*injectLiveMidi=*/false);
+    }
+
+    applyMaster(plan, interleaved, channels, count, ctx);
 }
 
 void Engine::buildMetronomeClicks() {
@@ -567,47 +599,28 @@ void Engine::render(float* interleaved, int channels, int frames) {
         }
 
         if (plan) {
-            float* scratch[kScratchChannels] = {scratch_[0].data(), scratch_[1].data()};
-
             std::memset(masterScratch_[0].data(), 0,
                         sizeof(float) * static_cast<std::size_t>(count));
             std::memset(masterScratch_[1].data(), 0,
                         sizeof(float) * static_cast<std::size_t>(count));
+            for (auto& bus : plan->buses) {
+                std::memset(bus.data(), 0, sizeof(float) * static_cast<std::size_t>(count));
+                std::memset(bus.data() + kScratchFrames, 0,
+                            sizeof(float) * static_cast<std::size_t>(count));
+            }
 
-            for (const auto& track : plan->tracks) {
-                std::memset(scratch[0], 0, sizeof(float) * static_cast<std::size_t>(count));
-                std::memset(scratch[1], 0, sizeof(float) * static_cast<std::size_t>(count));
+            ProcessContext ctx;
+            ctx.sampleRate = sampleRate_;
+            ctx.blockSize = count;
+            ctx.positionBeats = beats;
+            ctx.beatsPerBlock = count / framesPerBeat;
+            ctx.tempo = tempo;
+            ctx.samplePosition = seconds * sampleRate_;
+            ctx.playing = true;
 
-                ProcessContext ctx;
-                ctx.sampleRate = sampleRate_;
-                ctx.blockSize = count;
-                ctx.positionBeats = beats;
-                ctx.beatsPerBlock = count / framesPerBeat;
-                ctx.tempo = tempo;
-                ctx.samplePosition = seconds * sampleRate_;
-                ctx.playing = true;
-
-                if (track->instrument) {
-                    if (base == 0 && liveMidiCount_ > 0 &&
-                        track->id == armedTrack_.load(std::memory_order_acquire)) {
-                        track->instrument->processMidi(ctx, liveMidi_, liveMidiCount_);
-                    }
-                    renderInstrumentMidi(*track, tempoMap, seconds, count, ctx);
-                    track->instrument->process(ctx, scratch, kScratchChannels, count);
-                }
-
-                renderTrackSources(*track, tempoMap, seconds, count, scratch,
-                                   track->instrument == nullptr);
-
-                for (AudioNode* insert : track->inserts) {
-                    if (insert) insert->process(ctx, scratch, kScratchChannels, count);
-                }
-
-                const float gain = track->gain.load(std::memory_order_relaxed);
-                for (int i = 0; i < count; ++i) {
-                    masterScratch_[0][i] += scratch[0][i] * gain;
-                    masterScratch_[1][i] += scratch[1][i] * gain;
-                }
+            for (std::size_t index : plan->order) {
+                processTrack(*plan, index, tempoMap, seconds, count, ctx, /*renderTimeline=*/true,
+                             /*injectLiveMidi=*/base == 0);
             }
 
             ProcessContext masterCtx;
@@ -667,41 +680,27 @@ bool Engine::renderSong(double endBeats, const AudioSink& sink) {
         }
         const int n = static_cast<int>(count);
 
-        float* scratch[kScratchChannels] = {scratch_[0].data(), scratch_[1].data()};
         std::memset(masterScratch_[0].data(), 0, sizeof(float) * static_cast<std::size_t>(n));
         std::memset(masterScratch_[1].data(), 0, sizeof(float) * static_cast<std::size_t>(n));
         std::memset(block.data(), 0, sizeof(float) * static_cast<std::size_t>(n) * kScratchChannels);
+        for (auto& bus : plan->buses) {
+            std::memset(bus.data(), 0, sizeof(float) * static_cast<std::size_t>(n));
+            std::memset(bus.data() + kScratchFrames, 0,
+                        sizeof(float) * static_cast<std::size_t>(n));
+        }
 
-        for (const auto& track : plan->tracks) {
-            std::memset(scratch[0], 0, sizeof(float) * static_cast<std::size_t>(n));
-            std::memset(scratch[1], 0, sizeof(float) * static_cast<std::size_t>(n));
+        ProcessContext ctx;
+        ctx.sampleRate = sampleRate_;
+        ctx.blockSize = n;
+        ctx.positionBeats = beats;
+        ctx.beatsPerBlock = n / framesPerBeat;
+        ctx.tempo = tempo;
+        ctx.samplePosition = seconds * sampleRate_;
+        ctx.playing = true;
 
-            ProcessContext ctx;
-            ctx.sampleRate = sampleRate_;
-            ctx.blockSize = n;
-            ctx.positionBeats = beats;
-            ctx.beatsPerBlock = n / framesPerBeat;
-            ctx.tempo = tempo;
-            ctx.samplePosition = seconds * sampleRate_;
-            ctx.playing = true;
-
-            if (track->instrument) {
-                renderInstrumentMidi(*track, tempoMap, seconds, n, ctx);
-                track->instrument->process(ctx, scratch, kScratchChannels, n);
-            }
-
-            renderTrackSources(*track, tempoMap, seconds, n, scratch,
-                               track->instrument == nullptr);
-
-            for (AudioNode* insert : track->inserts) {
-                if (insert) insert->process(ctx, scratch, kScratchChannels, n);
-            }
-
-            const float gain = track->gain.load(std::memory_order_relaxed);
-            for (int i = 0; i < n; ++i) {
-                masterScratch_[0][i] += scratch[0][i] * gain;
-                masterScratch_[1][i] += scratch[1][i] * gain;
-            }
+        for (std::size_t index : plan->order) {
+            processTrack(*plan, index, tempoMap, seconds, n, ctx, /*renderTimeline=*/true,
+                         /*injectLiveMidi=*/false);
         }
 
         ProcessContext masterCtx;
@@ -815,6 +814,51 @@ void Engine::rebuildPlan(const Project& project) {
 
         next->tracks.push_back(std::move(renderTrack));
     }
+
+    // Resolve each track's routing destination and derive a processing order in
+    // which a track is handled only after every track feeding into it. `dest` is
+    // an index into next->tracks, or -1 for the master bus.
+    const std::size_t trackCount = next->tracks.size();
+    std::vector<int> dest(trackCount, -1);
+    for (std::size_t i = 0; i < trackCount; ++i) {
+        const TrackId output = project.tracks()[i].output;
+        if (output == kMasterTrackId) continue;
+        for (std::size_t j = 0; j < trackCount; ++j) {
+            if (j != i && project.tracks()[j].id == output) {
+                dest[i] = static_cast<int>(j);
+                break;
+            }
+        }
+    }
+
+    std::vector<int> indegree(trackCount, 0);
+    for (std::size_t i = 0; i < trackCount; ++i) {
+        if (dest[i] >= 0) ++indegree[static_cast<std::size_t>(dest[i])];
+    }
+    next->order.reserve(trackCount);
+    for (std::size_t i = 0; i < trackCount; ++i) {
+        if (indegree[i] == 0) next->order.push_back(i);
+    }
+    for (std::size_t head = 0; head < next->order.size(); ++head) {
+        const std::size_t i = next->order[head];
+        if (dest[i] < 0) continue;
+        const std::size_t d = static_cast<std::size_t>(dest[i]);
+        if (indegree[d] > 0 && --indegree[d] == 0) next->order.push_back(d);
+    }
+    // Tracks left with unresolved inputs sit on a feedback cycle (or feed one);
+    // process them last and send them to the master so the graph stays acyclic.
+    for (std::size_t i = 0; i < trackCount; ++i) {
+        if (indegree[i] != 0) {
+            dest[i] = -1;
+            next->order.push_back(i);
+        }
+    }
+    for (std::size_t i = 0; i < trackCount; ++i) {
+        next->tracks[i]->outputIndex = dest[i];
+    }
+    next->buses.assign(trackCount, std::vector<float>(
+                                      static_cast<std::size_t>(kScratchChannels) * kScratchFrames,
+                                      0.0f));
 
     auto masterRender = std::make_unique<RenderTrack>();
     masterRender->id = kMasterTrackId;

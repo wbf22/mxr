@@ -183,6 +183,20 @@ void writeTrackCsv(const fs::path& dir, const Track& track, const Project& proje
     out << "name," << csvEscape(track.name) << "\n";
     out << "color," << track.color << "\n";
     out << "volume," << num(project.params().value(track.volumeParam)) << "\n";
+    // Routing is stored as the destination's 1-based track folder index, or 0
+    // for the master bus, so it survives id reassignment on load.
+    int outputIndex = 0;
+    if (track.output != kMasterTrackId) {
+        int index = 1;
+        for (const Track& other : project.tracks()) {
+            if (other.id == track.output) {
+                outputIndex = index;
+                break;
+            }
+            ++index;
+        }
+    }
+    out << "output," << outputIndex << "\n";
 }
 
 void writeTrackPlugins(const fs::path& dir, const Track& track, const Engine& engine) {
@@ -364,19 +378,25 @@ bool loadProject(Project& project, Engine& engine, const std::string& directory,
     project.transport().tempo.store(project.tempoAt(0.0));
 
     std::vector<std::pair<std::uint64_t, std::vector<std::uint8_t>>> pendingStates;
+    std::vector<TrackId> loadedTrackIds;
+    std::vector<std::pair<TrackId, int>> pendingRouting;
 
     for (const fs::path& trackDir : trackDirs) {
         std::string trackName = "Track";
         float volume = 1.0f;
         int color = -1;
+        int outputIndex = 0;
         for (const auto& row : readCsv(trackDir / "track.csv")) {
             if (row.size() < 2) continue;
             if (row[0] == "name") trackName = row[1];
             else if (row[0] == "volume") volume = static_cast<float>(toDouble(row, 1, 1.0));
             else if (row[0] == "color") color = toInt(row, 1, -1);
+            else if (row[0] == "output") outputIndex = toInt(row, 1, 0);
         }
 
         const TrackId trackId = project.addTrack(trackName);
+        loadedTrackIds.push_back(trackId);
+        pendingRouting.emplace_back(trackId, outputIndex);
         if (const Track* track = project.findTrack(trackId)) {
             project.params().setValue(track->volumeParam, volume);
             if (color >= 0) project.setTrackColor(trackId, color);
@@ -427,6 +447,14 @@ bool loadProject(Project& project, Engine& engine, const std::string& directory,
             }
         }
         loadTrackPlugins(masterDir, kMasterTrackId, project, pendingStates);
+    }
+
+    // Apply routing now that every track id is known. Indices out of range, or
+    // edges that would close a cycle, are ignored (leaving the track on master).
+    for (const auto& entry : pendingRouting) {
+        const int index = entry.second;
+        if (index <= 0 || index > static_cast<int>(loadedTrackIds.size())) continue;
+        project.setTrackOutput(entry.first, loadedTrackIds[static_cast<std::size_t>(index - 1)]);
     }
 
     // Instances must exist before their saved state can be applied.

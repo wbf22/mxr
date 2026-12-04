@@ -55,6 +55,11 @@ struct Track {
     // Index into the UI's ROYGBIV track palette. 0..kTrackColorCount-1.
     int color = 0;
     ParamId volumeParam = kInvalidParamId;
+    // Where this track's post-fader output is sent. kMasterTrackId (the default)
+    // sums straight into the master bus; any other track id routes into that
+    // track's input, so its inserts process the upstream audio before it is
+    // forwarded on. The graph must stay acyclic.
+    TrackId output = kMasterTrackId;
     std::vector<Clip> clips;
     std::optional<PluginSlot> instrument;
     std::vector<PluginSlot> inserts;

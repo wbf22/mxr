@@ -43,6 +43,7 @@
 #include "core/commands/SetTimeSignatureCommand.h"
 #include "core/commands/SetTrackColorCommand.h"
 #include "core/commands/SetTrackNameCommand.h"
+#include "core/commands/SetTrackOutputCommand.h"
 #include "engine/Engine.h"
 #include "engine/ExportAudio.h"
 #include "engine/ProjectIO.h"
@@ -358,6 +359,14 @@ bool App::init() {
             toggleKeyboard();
         });
     constructor.BindEventCallback(
+        "toggle_mix", [this](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
+            toggleMix();
+        });
+    constructor.BindEventCallback(
+        "close_mix", [this](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
+            closeMix();
+        });
+    constructor.BindEventCallback(
         "export_audio", [this](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
             openExportDialog();
         });
@@ -414,6 +423,8 @@ bool App::init() {
     swList_ = document_->GetElementById("sw-list");
     keyboardWindow_ = document_->GetElementById("keyboard");
     keyboardKeys_ = document_->GetElementById("keyboard-keys");
+    mixWindow_ = document_->GetElementById("mix-window");
+    mixList_ = document_->GetElementById("mix-list");
     exportDialog_ = document_->GetElementById("export-dialog");
     contextMenu_ = document_->GetElementById("context-menu");
     if (!ruler_ || !playhead_ || !rows_ || !timeline_ || !pianoRoll_ || !prKeys_ || !prGrid_)
@@ -461,6 +472,7 @@ void App::shutdown() {
     pianoRoll_ = prKeys_ = prGrid_ = prScroll_ = prRuler_ = nullptr;
     slotWindow_ = swTitle_ = swChain_ = swList_ = nullptr;
     keyboardWindow_ = keyboardKeys_ = nullptr;
+    mixWindow_ = mixList_ = nullptr;
     exportDialog_ = nullptr;
     selectedHeader_ = nullptr;
     dragElement_ = dragLane_ = highlightedLane_ = masterLane_ = faderFill_ = nullptr;
@@ -595,6 +607,7 @@ void App::frame() {
         rebuildTimeline();
         if (pianoClip_ != 0) buildPianoRoll();
         if (slotMode_ != SlotMode::None) buildSlotWindow();
+        if (mixVisible_) buildMixWindow();
     }
     if (slotMode_ != SlotMode::None && model_.plugin_filter != lastPluginFilter_) {
         lastPluginFilter_ = model_.plugin_filter;
@@ -3092,6 +3105,74 @@ void App::buildKeyboard() {
     keyboardKeys_->SetProperty("width", px(whiteCount * keyWidth));
 }
 
+void App::toggleMix() {
+    mixVisible_ = !mixVisible_;
+    if (mixWindow_) mixWindow_->SetClass("hidden", !mixVisible_);
+    if (mixVisible_) buildMixWindow();
+}
+
+void App::closeMix() {
+    mixVisible_ = false;
+    if (mixWindow_) mixWindow_->SetClass("hidden", true);
+}
+
+void App::buildMixWindow() {
+    if (!mixList_) return;
+    mixList_->SetInnerRML("");
+
+    for (const Track& track : project_.tracks()) {
+        Rml::ElementPtr row = document_->CreateElement("div");
+        row->SetClass("mix-row", true);
+
+        Rml::ElementPtr name = document_->CreateElement("span");
+        name->SetClass("mix-name", true);
+        name->SetInnerRML(track.name);
+        row->AppendChild(std::move(name));
+
+        Rml::ElementPtr arrow = document_->CreateElement("span");
+        arrow->SetClass("mix-arrow", true);
+        arrow->SetInnerRML("&gt;");
+        row->AppendChild(std::move(arrow));
+
+        Rml::ElementPtr select = document_->CreateElement("select");
+        select->SetClass("mix-out", true);
+        select->SetId("mixout:" + std::to_string(track.id));
+        select->AddEventListener("change", this);
+
+        int selected = 0;
+        int index = 0;
+        if (auto* combo = rmlui_dynamic_cast<Rml::ElementFormControlSelect*>(select.get())) {
+            combo->Add("Master", std::to_string(kMasterTrackId));
+            if (track.output == kMasterTrackId) selected = index;
+            ++index;
+            for (const Track& other : project_.tracks()) {
+                if (other.id == track.id) continue;
+                if (!project_.canRoute(track.id, other.id)) continue;
+                combo->Add(other.name, std::to_string(other.id));
+                if (track.output == other.id) selected = index;
+                ++index;
+            }
+            combo->SetSelection(selected);
+        }
+
+        row->AppendChild(std::move(select));
+        mixList_->AppendChild(std::move(row));
+    }
+
+    Rml::ElementPtr masterRow = document_->CreateElement("div");
+    masterRow->SetClass("mix-row", true);
+    masterRow->SetClass("mix-master", true);
+    Rml::ElementPtr masterName = document_->CreateElement("span");
+    masterName->SetClass("mix-name", true);
+    masterName->SetInnerRML("Master");
+    masterRow->AppendChild(std::move(masterName));
+    Rml::ElementPtr masterOut = document_->CreateElement("span");
+    masterOut->SetClass("mix-arrow", true);
+    masterOut->SetInnerRML("&gt; Audio Out");
+    masterRow->AppendChild(std::move(masterOut));
+    mixList_->AppendChild(std::move(masterRow));
+}
+
 void App::buildClipContent(Rml::Element* content, const Clip& clip) {
     if (clip.type == ClipType::Midi) {
         const double clipLen = std::max(clip.lengthBeats, 0.001);
@@ -3439,6 +3520,20 @@ void App::ProcessEvent(Rml::Event& event) {
                 const Track* track = project_.findTrack(trackId);
                 if (track && track->name != name) {
                     undo_.perform(std::make_unique<SetTrackNameCommand>(trackId, std::move(name)));
+                }
+            } catch (...) {
+            }
+            event.StopPropagation();
+        } else if (id.rfind("mixout:", 0) == 0) {
+            try {
+                const TrackId trackId = std::stoull(id.substr(7));
+                Rml::ElementFormControl* control =
+                    rmlui_dynamic_cast<Rml::ElementFormControl*>(element);
+                const std::string value = control ? control->GetValue() : std::string();
+                const TrackId dest = value.empty() ? kMasterTrackId : std::stoull(value);
+                const Track* track = project_.findTrack(trackId);
+                if (track && track->output != dest && project_.canRoute(trackId, dest)) {
+                    undo_.perform(std::make_unique<SetTrackOutputCommand>(trackId, dest));
                 }
             } catch (...) {
             }

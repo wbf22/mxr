@@ -11,6 +11,7 @@ Features:
 - duplicate, edit, copy, audio and midi clips
 - plugin chains per track
 - metronome and count in
+- track routing
 - color tracks
 
 Known Limitations
@@ -44,4 +45,4 @@ Here are some of the most useful tips that you'll want to know
 - edit midi: double click a midi clip
 - trim clips: grab either end of a clip and click and drag to trim it
 - record: hit the 'rec' button on a track
-- 
+- track routing: by default all tracks route into master at the top, but you can modify track routing by hitting the 'mix' button at the top

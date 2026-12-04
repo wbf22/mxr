@@ -48,6 +48,9 @@ struct RenderTrack {
     AudioNode* instrument = nullptr;
     std::vector<AudioNode*> inserts;
     mutable std::atomic<float> gain{1.0f};
+    // Where this track's output goes: another track's index in RenderPlan::tracks
+    // or -1 for the master bus.
+    int outputIndex = -1;
 };
 
 struct RenderPlan {
@@ -56,6 +59,13 @@ struct RenderPlan {
     std::unique_ptr<RenderTrack> master;
     std::vector<TempoChange> tempoMap;
     std::vector<TimeSignature> timeSignatures;
+    // Processing order (indices into `tracks`) such that every track is handled
+    // after the tracks feeding into it. `buses` mirrors `tracks`: one stereo
+    // scratch accumulator per track, laid out [left block][right block], each
+    // kScratchFrames long.
+    std::vector<std::size_t> order;
+    // Scratch accumulators, cleared and written by the audio thread each block.
+    mutable std::vector<std::vector<float>> buses;
 };
 
 class Engine {
@@ -179,6 +189,15 @@ private:
     void renderTrackSources(const RenderTrack& track, const std::vector<TempoChange>& tempoMap,
                             double segmentStartSeconds, int frames, float* const* scratch,
                             bool synthMidi);
+    // Runs one track's instrument/sources through its inserts and gain, then
+    // forwards the result to its routing destination (another track's bus or the
+    // master scratch). `renderTimeline` includes timeline clips/notes; when
+    // false only the live instrument is rendered. `injectLiveMidi` feeds the
+    // armed track's live MIDI at the start of the block.
+    void processTrack(const RenderPlan& plan, std::size_t index,
+                      const std::vector<TempoChange>& tempoMap, double segmentStartSeconds,
+                      int count, const ProcessContext& ctx, bool renderTimeline,
+                      bool injectLiveMidi);
     void renderInstrumentMidi(const RenderTrack& track, const std::vector<TempoChange>& tempoMap,
                               double segmentStartSeconds, int frames, const ProcessContext& ctx);
     void renderIdle(float* interleaved, int channels, int frames);

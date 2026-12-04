@@ -145,6 +145,9 @@ private:
     void keyboardNoteOff(int pitch);
     void releaseKeyboardNotes();
     void toggleKeyboard();
+    void buildMixWindow();
+    void toggleMix();
+    void closeMix();
     void buildClipContent(Rml::Element* content, const Clip& clip);
     void appendWaveform(Rml::Element* clip_element, const Clip& clip);
     const std::vector<float>& peaksForSource(const std::string& source);
@@ -328,6 +331,10 @@ private:
     Rml::Element* keyboardKeys_ = nullptr;
     bool keyboardVisible_ = false;
     std::set<int> activeKeyboardPitches_;
+
+    Rml::Element* mixWindow_ = nullptr;
+    Rml::Element* mixList_ = nullptr;
+    bool mixVisible_ = false;
 
     std::map<std::string, std::vector<float>> peakCache_;
 

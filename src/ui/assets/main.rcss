@@ -639,6 +639,69 @@ button.primary:hover {
 	height: 130dp;
 }
 
+#mix-window {
+	position: absolute;
+	left: 50%;
+	top: 90dp;
+	margin-left: -220dp;
+	width: 440dp;
+	background: #1b1d27;
+	border: 1dp #454b63;
+	padding: 10dp;
+	z-index: 13;
+}
+
+#mix-header {
+	display: flex;
+	justify-content: space-between;
+	align-items: center;
+	margin-bottom: 8dp;
+}
+
+#mix-title {
+	font-size: 14dp;
+	color: #e8e8ee;
+}
+
+#mix-list {
+	border: 1dp #2a2d3a;
+	background: #161821;
+	max-height: 380dp;
+	overflow: auto;
+}
+
+.mix-row {
+	display: flex;
+	align-items: center;
+	box-sizing: border-box;
+	padding: 5dp 8dp;
+	border-bottom: 1dp #23262f;
+	color: #dfe3f0;
+	font-size: 12dp;
+}
+
+.mix-name {
+	flex: 1 1 0;
+	min-width: 0;
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+}
+
+.mix-arrow {
+	margin: 0 6dp;
+	color: #9aa0b5;
+}
+
+.mix-out {
+	width: 180dp;
+	font-size: 12dp;
+}
+
+.mix-master .mix-name {
+	color: #f0d68a;
+}
+
 .key {
 	position: absolute;
 	top: 0;

@@ -46,6 +46,7 @@
 		<button data-event-click="open_project">Open</button>
 		<button data-event-click="export_audio">Export</button>
 		<button data-event-click="toggle_keyboard">Keys</button>
+		<button data-event-click="toggle_mix">Mix</button>
 	</div>
 	<div id="timeline">
 		<div id="ruler-row">
@@ -115,6 +116,13 @@
 	</div>
 	<div id="keyboard" class="hidden">
 		<div id="keyboard-keys"></div>
+	</div>
+	<div id="mix-window" class="hidden">
+		<div id="mix-header">
+			<span id="mix-title">Mixer</span>
+			<button data-event-click="close_mix">Close</button>
+		</div>
+		<div id="mix-list"></div>
 	</div>
 	<div id="context-menu" class="hidden"></div>
 	<div id="piano-roll" class="hidden">

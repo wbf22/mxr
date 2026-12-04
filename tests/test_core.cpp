@@ -28,6 +28,7 @@
 #include "core/commands/SetTimeSignatureCommand.h"
 #include "core/commands/SetTrackColorCommand.h"
 #include "core/commands/SetTrackNameCommand.h"
+#include "core/commands/SetTrackOutputCommand.h"
 #include "engine/AudioAsset.h"
 
 using namespace mxr;
@@ -542,6 +543,64 @@ TEST_CASE("removing a track is undoable and restores its position") {
 
     undo.redo();
     CHECK(project.findTrack(track2) == nullptr);
+}
+
+TEST_CASE("tracks route to the master bus by default") {
+    Project project;
+    CHECK(project.tracks().front().output == kMasterTrackId);
+    const TrackId second = project.addTrack("Track 2");
+    CHECK(project.findTrack(second)->output == kMasterTrackId);
+}
+
+TEST_CASE("routing a track output is undoable") {
+    Project project;
+    const TrackId track1 = project.tracks().front().id;
+    const TrackId track2 = project.addTrack("Track 2");
+
+    UndoStack undo(project);
+    undo.perform(std::make_unique<SetTrackOutputCommand>(track1, track2));
+    CHECK(project.findTrack(track1)->output == track2);
+
+    undo.undo();
+    CHECK(project.findTrack(track1)->output == kMasterTrackId);
+
+    undo.redo();
+    CHECK(project.findTrack(track1)->output == track2);
+}
+
+TEST_CASE("routing rejects self and feedback cycles") {
+    Project project;
+    const TrackId track1 = project.tracks().front().id;
+    const TrackId track2 = project.addTrack("Track 2");
+    const TrackId track3 = project.addTrack("Track 3");
+
+    CHECK_FALSE(project.setTrackOutput(track1, track1));
+    CHECK_FALSE(project.setTrackOutput(track1, 0));
+    CHECK_FALSE(project.setTrackOutput(track1, project.allocId()));
+
+    CHECK(project.setTrackOutput(track1, track2));
+    CHECK(project.setTrackOutput(track2, track3));
+    CHECK_FALSE(project.canRoute(track3, track1));
+    CHECK_FALSE(project.setTrackOutput(track3, track1));
+    CHECK(project.findTrack(track3)->output == kMasterTrackId);
+}
+
+TEST_CASE("removing a track reroutes its inputs to the master and restores on undo") {
+    Project project;
+    const TrackId track1 = project.tracks().front().id;
+    const TrackId track2 = project.addTrack("Track 2");
+
+    UndoStack undo(project);
+    undo.perform(std::make_unique<SetTrackOutputCommand>(track1, track2));
+    CHECK(project.findTrack(track1)->output == track2);
+
+    undo.perform(std::make_unique<RemoveTrackCommand>(track2));
+    CHECK(project.findTrack(track2) == nullptr);
+    CHECK(project.findTrack(track1)->output == kMasterTrackId);
+
+    undo.undo();
+    REQUIRE(project.findTrack(track2) != nullptr);
+    CHECK(project.findTrack(track1)->output == track2);
 }
 
 TEST_CASE("duplicating a track copies clips with fresh ids and is undoable") {
