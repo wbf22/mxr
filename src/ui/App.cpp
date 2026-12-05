@@ -152,9 +152,11 @@ bool fitToText(Rml::Element* element, const Rml::String& sample, int padding_px)
     return true;
 }
 
-Rml::String formatBeats(double beats) {
+Rml::String formatTime(double seconds) {
+    if (seconds < 0.0) seconds = 0.0;
+    const int total = static_cast<int>(seconds);
     char buffer[32];
-    std::snprintf(buffer, sizeof(buffer), "%.2f", beats);
+    std::snprintf(buffer, sizeof(buffer), "%d:%02d", total / 60, total % 60);
     return buffer;
 }
 
@@ -267,7 +269,8 @@ bool App::init() {
     if (!context_) return false;
 
     model_.sample_rate = static_cast<int>(engine_.sampleRate());
-    model_.position_text = formatBeats(project_.transport().positionBeats.load());
+    model_.position_text = formatTime(
+        timeAt(project_.tempoChanges(), project_.transport().positionBeats.load()));
 
     Rml::DataModelConstructor constructor = context_->CreateDataModel("ui");
     if (!constructor) return false;
@@ -801,7 +804,7 @@ void App::syncModel() {
         if (metronomeBtn_) metronomeBtn_->SetClass("active", metronome);
     }
 
-    model_.position_text = formatBeats(t.positionBeats.load());
+    model_.position_text = formatTime(timeAt(project_.tempoChanges(), t.positionBeats.load()));
     model_handle_.DirtyVariable("position_text");
 
     // The tempo field edits the tempo in effect at the playhead; mirror it here
@@ -1400,6 +1403,66 @@ void App::scrollTimelineBy(double delta) {
     if (next != timelineScrollX_) {
         timelineScrollX_ = next;
         applyTimelineScroll();
+    }
+}
+
+void App::zoomTimeline(double factor, double anchor_client_x) {
+    const double oldScale = pixelsPerSecond_;
+    const double newScale =
+        std::clamp(oldScale * factor, 8.0 * uiScale_, 2000.0 * uiScale_);
+    if (std::fabs(newScale - oldScale) < 1e-9) return;
+
+    // Keep the time under the cursor fixed while the scale changes.
+    const double left = ruler_ ? ruler_->GetAbsoluteLeft() : 0.0;
+    const double anchorX = std::max(0.0, anchor_client_x - left);
+    const double anchorBeats = beatsAtTime(project_.tempoChanges(), anchorX / oldScale);
+
+    pixelsPerSecond_ = newScale;
+    timelineScrollX_ = timeAt(project_.tempoChanges(), anchorBeats) * newScale - anchorX;
+
+    refreshTimelineWidth();
+    rebuildTimeline();
+    buildRulerTicks();
+}
+
+void App::zoomPianoRoll(double factor, double anchor_client_x) {
+    if (!prGrid_) return;
+    const double oldScale = prPixelsPerBeat_;
+    const double newScale =
+        std::clamp(oldScale * factor, 20.0 * uiScale_, 2000.0 * uiScale_);
+    if (std::fabs(newScale - oldScale) < 1e-9) return;
+
+    const double anchorX = std::max(0.0, anchor_client_x - prGrid_->GetAbsoluteLeft());
+    const double anchorBeat = anchorX / oldScale;
+
+    prPixelsPerBeat_ = newScale;
+    buildPianoRoll();
+
+    if (prScroll_) {
+        const float target = static_cast<float>(anchorBeat * newScale - anchorX);
+        prScroll_->SetScrollLeft(target);
+        if (prRuler_) prRuler_->SetScrollLeft(target);
+    }
+}
+
+void App::zoomAutomationEditor(double factor, double anchor_client_x) {
+    if (autoEditClip_ == 0 || !autoEditorGrid_) return;
+    const double oldScale = autoEditPxPerBeat_;
+    const double newScale =
+        std::clamp(oldScale * factor, 20.0 * uiScale_, 2000.0 * uiScale_);
+    if (std::fabs(newScale - oldScale) < 1e-9) return;
+
+    const double anchorX =
+        std::max(0.0, anchor_client_x - autoEditorGrid_->GetAbsoluteLeft());
+    const double anchorBeat = anchorX / oldScale;
+
+    autoEditPxPerBeat_ = newScale;
+    buildAutomationEditor();
+
+    if (autoEditorScroll_) {
+        const float target = static_cast<float>(anchorBeat * newScale - anchorX);
+        autoEditorScroll_->SetScrollLeft(target);
+        if (autoEditorRuler_) autoEditorRuler_->SetScrollLeft(target);
     }
 }
 
@@ -4818,15 +4881,26 @@ void App::ProcessEvent(Rml::Event& event) {
         const float dx = event.GetParameter<float>("wheel_delta_x", 0.0f);
         const float dy = event.GetParameter<float>("wheel_delta_y", 0.0f);
         const float delta = dx != 0.0f ? dx : dy;
+        // The backend's cached modifier state goes stale after a key release,
+        // so query the live key state instead.
+        bool shift = false;
+        bool ctrl = false;
+        if (GLFWwindow* window = glfwGetCurrentContext()) {
+            shift = glfwGetKey(window, GLFW_KEY_LEFT_SHIFT) == GLFW_PRESS ||
+                    glfwGetKey(window, GLFW_KEY_RIGHT_SHIFT) == GLFW_PRESS;
+            ctrl = glfwGetKey(window, GLFW_KEY_LEFT_CONTROL) == GLFW_PRESS ||
+                   glfwGetKey(window, GLFW_KEY_RIGHT_CONTROL) == GLFW_PRESS ||
+                   glfwGetKey(window, GLFW_KEY_LEFT_SUPER) == GLFW_PRESS ||
+                   glfwGetKey(window, GLFW_KEY_RIGHT_SUPER) == GLFW_PRESS;
+        }
+        const double zoomFactor = std::pow(1.15, static_cast<double>(delta));
+        const double mouse_x = event.GetParameter<float>("mouse_x", 0.0f);
+
         if (current == timeline_) {
-            // The backend's cached modifier state goes stale after a key release,
-            // so query the live key state instead.
-            bool shift = false;
-            if (GLFWwindow* window = glfwGetCurrentContext()) {
-                shift = glfwGetKey(window, GLFW_KEY_LEFT_SHIFT) == GLFW_PRESS ||
-                        glfwGetKey(window, GLFW_KEY_RIGHT_SHIFT) == GLFW_PRESS;
-            }
-            if (shift && rows_) {
+            if (ctrl && delta != 0.0f) {
+                // Ctrl+wheel zooms the timeline, anchored at the cursor.
+                zoomTimeline(zoomFactor, mouse_x);
+            } else if (shift && rows_) {
                 // Shift+wheel scrolls the track list vertically.
                 const float step = delta * 64.0f * static_cast<float>(uiScale_);
                 const float maxTop =
@@ -4839,20 +4913,21 @@ void App::ProcessEvent(Rml::Event& event) {
             event.StopPropagation();
         } else if (autoEditorScroll_ &&
                    (current == autoEditorScroll_ || current == autoEditorRuler_)) {
-            const float maxLeft = std::max(
-                0.0f, autoEditorGrid_->GetClientWidth() - autoEditorScroll_->GetClientWidth());
-            const float left = std::clamp(
-                autoEditorScroll_->GetScrollLeft() - delta * 64.0f, 0.0f, maxLeft);
-            autoEditorScroll_->SetScrollLeft(left);
-            if (autoEditorRuler_) autoEditorRuler_->SetScrollLeft(left);
+            if (ctrl && delta != 0.0f) {
+                zoomAutomationEditor(zoomFactor, mouse_x);
+            } else {
+                const float maxLeft = std::max(0.0f, autoEditorGrid_->GetClientWidth() -
+                                                        autoEditorScroll_->GetClientWidth());
+                const float left = std::clamp(
+                    autoEditorScroll_->GetScrollLeft() - delta * 64.0f, 0.0f, maxLeft);
+                autoEditorScroll_->SetScrollLeft(left);
+                if (autoEditorRuler_) autoEditorRuler_->SetScrollLeft(left);
+            }
             event.StopPropagation();
         } else if (prScroll_) {
-            bool shift = false;
-            if (GLFWwindow* window = glfwGetCurrentContext()) {
-                shift = glfwGetKey(window, GLFW_KEY_LEFT_SHIFT) == GLFW_PRESS ||
-                        glfwGetKey(window, GLFW_KEY_RIGHT_SHIFT) == GLFW_PRESS;
-            }
-            if (shift) {
+            if (ctrl && delta != 0.0f) {
+                zoomPianoRoll(zoomFactor, mouse_x);
+            } else if (shift) {
                 const float maxTop = std::max(
                     0.0f, prGrid_->GetClientHeight() - prScroll_->GetClientHeight());
                 const float top = std::clamp(

@@ -25,7 +25,7 @@ struct AudioClipData;
 
 struct UiModel {
     Rml::String play_label = "Play";
-    Rml::String position_text = "0.00";
+    Rml::String position_text = "0:00";
     int sample_rate = 48000;
     int undo_depth = 0;
     int redo_depth = 0;
@@ -107,6 +107,9 @@ private:
 
     void applyTimelineScroll();
     void scrollTimelineBy(double delta);
+    void zoomTimeline(double factor, double anchor_client_x);
+    void zoomPianoRoll(double factor, double anchor_client_x);
+    void zoomAutomationEditor(double factor, double anchor_client_x);
     void refreshTimelineWidth();
     void updateTimelineExtent();
     void updateTimelineScrollbar();
