@@ -76,6 +76,19 @@ private:
     };
     enum class SlotMode { None, Source, Plugins };
 
+    struct DragClipRef {
+        TrackId track = 0;
+        ClipId clip = 0;
+        double originalStart = 0.0;
+        Rml::Element* element = nullptr;
+    };
+    struct DragAutoRef {
+        TrackId track = 0;
+        AutomationClipId clip = 0;
+        double originalStart = 0.0;
+        Rml::Element* element = nullptr;
+    };
+
     bool init();
     void shutdown();
     void frame();
@@ -113,6 +126,8 @@ private:
 
     void beginSeek(float mouse_x, bool snap);
     void beginClipDrag(Rml::Element* element, float mouse_x, bool additive = false);
+    void buildDragGroup(double draggedStart);
+    void commitDragGroup(double delta);
     void beginWindowDrag(Rml::Element* header, float mouse_x, float mouse_y);
     void updateWindowDrag(float mouse_x, float mouse_y);
     void endWindowDrag();
@@ -450,6 +465,12 @@ private:
     double dragPendingStart_ = 0.0;
     TrackId dragTargetTrack_ = 0;
     bool dragToNewTrack_ = false;
+    bool dragGroup_ = false;
+    bool dragCollapseOnClick_ = false;
+    bool dragMoved_ = false;
+    double dragGroupMinStart_ = 0.0;
+    std::vector<DragClipRef> dragGroupClips_;
+    std::vector<DragAutoRef> dragGroupAutos_;
 
     Rml::Element* windowDragElement_ = nullptr;
     float windowDragGrabX_ = 0.0f;

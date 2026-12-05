@@ -1475,10 +1475,18 @@ void App::beginClipDrag(Rml::Element* element, float mouse_x, bool additive) {
     const Clip* clip = project_.findClip(trackId, clipId);
     if (!clip) return;
 
+    const bool clickedSelected = isClipSelected(trackId, clipId);
+    dragCollapseOnClick_ = false;
+    dragMoved_ = false;
     if (additive) {
         if (selectedClips_.empty() && selectedClip_ != 0) selectedClips_.insert(selectedClip_);
         selectedClips_.insert(clipId);
         selectedClip_ = 0;
+    } else if (clickedSelected) {
+        // Keep the existing selection so it can be dragged as a group; collapse
+        // to just this clip if the mouse is released without moving.
+        dragCollapseOnClick_ = true;
+        selectedTrack_ = trackId;
     } else {
         selectedClips_.clear();
         selectedAutoClips_.clear();
@@ -1497,6 +1505,53 @@ void App::beginClipDrag(Rml::Element* element, float mouse_x, bool additive) {
     dragTargetTrack_ = trackId;
     dragToNewTrack_ = false;
     dragGrabBeats_ = xToBeat(mouse_x - element->GetAbsoluteLeft());
+
+    buildDragGroup(clip->startBeats);
+}
+
+void App::buildDragGroup(double draggedStart) {
+    dragGroup_ = false;
+    dragGroupClips_.clear();
+    dragGroupAutos_.clear();
+    dragGroupMinStart_ = draggedStart;
+
+    const std::set<ClipId> clipSelection = currentClipSelection();
+    if (clipSelection.size() + selectedAutoClips_.size() <= 1) return;
+
+    dragGroup_ = true;
+    for (const Track& track : project_.tracks()) {
+        for (const Clip& c : track.clips) {
+            if (clipSelection.count(c.id) == 0) continue;
+            Rml::Element* el = document_->GetElementById(makeClipId(track.id, c.id));
+            dragGroupClips_.push_back({track.id, c.id, c.startBeats, el});
+            dragGroupMinStart_ = std::min(dragGroupMinStart_, c.startBeats);
+        }
+        for (const AutomationClip& ac : track.automation) {
+            if (selectedAutoClips_.count(ac.id) == 0) continue;
+            Rml::Element* el = document_->GetElementById(makeAutomationId(track.id, ac.id));
+            dragGroupAutos_.push_back({track.id, ac.id, ac.startBeats, el});
+            dragGroupMinStart_ = std::min(dragGroupMinStart_, ac.startBeats);
+        }
+    }
+}
+
+void App::commitDragGroup(double delta) {
+    if (delta == 0.0) return;
+    auto compound = std::make_unique<CompoundCommand>("Move selection");
+    for (const DragClipRef& ref : dragGroupClips_) {
+        compound->add(
+            std::make_unique<MoveClipCommand>(ref.clip, ref.track, ref.originalStart + delta));
+    }
+    for (const DragAutoRef& ref : dragGroupAutos_) {
+        const AutomationClip* current = project_.findAutomationClip(ref.track, ref.clip);
+        if (!current) continue;
+        AutomationClip updated = *current;
+        updated.startBeats = ref.originalStart + delta;
+        for (AutomationPoint& point : updated.points) point.beat += delta;
+        compound->add(
+            std::make_unique<SetAutomationClipCommand>(ref.track, updated, "Move automation"));
+    }
+    undo_.perform(std::move(compound));
 }
 
 void App::beginWindowDrag(Rml::Element* header, float mouse_x, float mouse_y) {
@@ -1581,10 +1636,28 @@ void App::updateDrag(float mouse_x, float mouse_y, bool snapSeek) {
 
     if (dragMode_ != DragMode::Clip || !dragElement_) return;
 
+    dragMoved_ = true;
+
     const double laneLeft = dragLane_ ? dragLane_->GetAbsoluteLeft() : 0.0;
     double beat = xToBeat(mouse_x - laneLeft) - dragGrabBeats_;
     beat = std::clamp(snap(beat), 0.0, timelineBeats_);
     dragPendingStart_ = beat;
+
+    if (dragGroup_) {
+        double delta = beat - dragOriginalStart_;
+        if (dragGroupMinStart_ + delta < 0.0) delta = -dragGroupMinStart_;
+        for (const DragClipRef& ref : dragGroupClips_) {
+            if (ref.element)
+                ref.element->SetProperty("left", px(beatToX(ref.originalStart + delta)));
+        }
+        for (const DragAutoRef& ref : dragGroupAutos_) {
+            if (ref.element)
+                ref.element->SetProperty("left", px(beatToX(ref.originalStart + delta)));
+        }
+        dragPendingStart_ = dragOriginalStart_ + delta;
+        return;
+    }
+
     dragElement_->SetProperty("left", px(beatToX(beat)));
 
     dragToNewTrack_ = false;
@@ -1633,7 +1706,9 @@ void App::endDrag() {
     }
     if (rows_) rows_->SetClass("new-track", false);
 
-    if (dragMode_ == DragMode::Clip) {
+    if (dragMode_ == DragMode::Clip && dragGroup_) {
+        commitDragGroup(dragPendingStart_ - dragOriginalStart_);
+    } else if (dragMode_ == DragMode::Clip) {
         if (dragToNewTrack_) {
             const TrackId newTrackId = project_.allocId();
             auto compound = std::make_unique<CompoundCommand>("Move clip to new track");
@@ -1662,9 +1737,22 @@ void App::endDrag() {
         faderTrack_ = 0;
     }
 
+    if (dragMode_ == DragMode::Clip && dragCollapseOnClick_ && !dragMoved_) {
+        selectedClips_.clear();
+        selectedAutoClips_.clear();
+        selectedClip_ = dragClip_;
+        selectedTrack_ = dragTrack_;
+        refreshClipSelection();
+    }
+
     dragMode_ = DragMode::None;
     dragElement_ = nullptr;
     dragLane_ = nullptr;
+    dragGroup_ = false;
+    dragCollapseOnClick_ = false;
+    dragMoved_ = false;
+    dragGroupClips_.clear();
+    dragGroupAutos_.clear();
 }
 
 void App::beginClipResize(Rml::Element* element, float mouse_x, int edge) {
@@ -4093,16 +4181,33 @@ void App::beginAutomationMove(Rml::Element* element, float mouse_x) {
     autoMovePending_ = *clip;
     autoMoveGrabBeats_ = xToBeat(mouse_x - element->GetAbsoluteLeft());
     dragMode_ = DragMode::AutoMove;
+    dragCollapseOnClick_ = false;
+    dragMoved_ = false;
+    buildDragGroup(clip->startBeats);
 }
 
 void App::updateAutomationMove(float mouse_x) {
     if (!autoMoveElement_) return;
+    dragMoved_ = true;
     Rml::Element* row = autoMoveElement_->GetParentNode();
     if (!row) return;
     const double origin = row->GetAbsoluteLeft();
     double start = xToBeat(mouse_x - origin) - autoMoveGrabBeats_;
     start = std::max(snap(start), 0.0);
-    const double delta = start - autoMoveOriginal_.startBeats;
+    double delta = start - autoMoveOriginal_.startBeats;
+
+    if (dragGroup_) {
+        if (dragGroupMinStart_ + delta < 0.0) delta = -dragGroupMinStart_;
+        start = autoMoveOriginal_.startBeats + delta;
+        for (const DragClipRef& ref : dragGroupClips_) {
+            if (ref.element)
+                ref.element->SetProperty("left", px(beatToX(ref.originalStart + delta)));
+        }
+        for (const DragAutoRef& ref : dragGroupAutos_) {
+            if (ref.element)
+                ref.element->SetProperty("left", px(beatToX(ref.originalStart + delta)));
+        }
+    }
 
     autoMovePending_ = autoMoveOriginal_;
     autoMovePending_.startBeats = start;
@@ -4113,13 +4218,28 @@ void App::updateAutomationMove(float mouse_x) {
 
 void App::endAutomationMove() {
     if (autoMoveTrack_ == 0 || autoMoveElement_ == nullptr) return;
-    if (autoMovePending_.startBeats != autoMoveOriginal_.startBeats) {
+    const double delta = autoMovePending_.startBeats - autoMoveOriginal_.startBeats;
+    if (dragGroup_) {
+        commitDragGroup(delta);
+    } else if (delta != 0.0) {
         undo_.perform(std::make_unique<SetAutomationClipCommand>(
             autoMoveTrack_, autoMovePending_, "Move automation"));
+    }
+    if (dragCollapseOnClick_ && !dragMoved_) {
+        selectedClips_.clear();
+        selectedAutoClips_.clear();
+        selectedClip_ = 0;
+        selectedAutoClips_.insert(autoMoveClip_);
+        refreshClipSelection();
     }
     autoMoveTrack_ = 0;
     autoMoveClip_ = 0;
     autoMoveElement_ = nullptr;
+    dragGroup_ = false;
+    dragCollapseOnClick_ = false;
+    dragMoved_ = false;
+    dragGroupClips_.clear();
+    dragGroupAutos_.clear();
     dragMode_ = DragMode::None;
 }
 
@@ -4809,9 +4929,17 @@ void App::ProcessEvent(Rml::Event& event) {
             // event if the mousedown was not consumed.
             if (parseAutomationId(id, trackId, clipId)) {
                 const bool shift = event.GetParameter<int>("shift_key", 0) != 0;
-                if (!shift) selectTrack(trackId);
-                selectAutomation(trackId, clipId, shift);
+                const bool clickedSelected = isAutomationSelected(clipId);
+                if (shift) {
+                    selectAutomation(trackId, clipId, true);
+                } else if (clickedSelected) {
+                    dragCollapseOnClick_ = true;
+                } else {
+                    selectTrack(trackId);
+                    selectAutomation(trackId, clipId, false);
+                }
                 beginAutomationMove(element, mouse_x);
+                if (!shift && clickedSelected) dragCollapseOnClick_ = true;
             }
         } else if (id.rfind("aep:", 0) == 0) {
             beginAutomationPointDrag(id, mouse_x, mouse_y);
