@@ -344,7 +344,7 @@ bool App::init() {
         });
     constructor.BindEventCallback(
         "remove_clip", [this](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
-            removeSelectedClip();
+            removeSelection();
         });
     constructor.BindEventCallback(
         "undo", [this](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) { undo_.undo(); });
@@ -599,11 +599,7 @@ bool App::keyDownCallback(Rml::Context* /*context*/, Rml::Input::KeyIdentifier k
     }
     if (shift && key == Rml::Input::KI_D) {
         if (!alreadyDown) {
-            if (self->selectedAutoClip_ != 0 && self->selectedClips_.empty()) {
-                self->duplicateSelectedAutomation();
-            } else {
-                self->duplicateSelectedClips();
-            }
+            self->duplicateSelection();
             claim();
         }
         return false;
@@ -612,10 +608,8 @@ bool App::keyDownCallback(Rml::Context* /*context*/, Rml::Input::KeyIdentifier k
         if (!alreadyDown) {
             if (!self->selectedNotes_.empty() && self->pianoClip_ != 0) {
                 self->deleteSelectedNotes();
-            } else if (self->selectedAutoClip_ != 0 && self->selectedClips_.empty()) {
-                self->removeSelectedAutomation();
             } else {
-                self->removeSelectedClip();
+                self->removeSelection();
             }
             claim();
         }
@@ -1473,7 +1467,7 @@ void App::beginSeek(float mouse_x, bool snapToGrid) {
     lastPlayheadLeft_ = -1.0f;
 }
 
-void App::beginClipDrag(Rml::Element* element, float mouse_x) {
+void App::beginClipDrag(Rml::Element* element, float mouse_x, bool additive) {
     TrackId trackId = 0;
     ClipId clipId = 0;
     if (!parseClipId(element->GetId(), trackId, clipId)) return;
@@ -1481,9 +1475,16 @@ void App::beginClipDrag(Rml::Element* element, float mouse_x) {
     const Clip* clip = project_.findClip(trackId, clipId);
     if (!clip) return;
 
-    selectedClips_.clear();
-    selectedTrack_ = trackId;
-    selectedClip_ = clipId;
+    if (additive) {
+        if (selectedClips_.empty() && selectedClip_ != 0) selectedClips_.insert(selectedClip_);
+        selectedClips_.insert(clipId);
+        selectedClip_ = 0;
+    } else {
+        selectedClips_.clear();
+        selectedAutoClips_.clear();
+        selectedTrack_ = trackId;
+        selectedClip_ = clipId;
+    }
     refreshClipSelection();
 
     dragMode_ = DragMode::Clip;
@@ -1686,6 +1687,7 @@ void App::beginClipResize(Rml::Element* element, float mouse_x, int edge) {
     if (!clip) return;
 
     selectedClips_.clear();
+    selectedAutoClips_.clear();
     selectedTrack_ = trackId;
     selectedClip_ = clipId;
     refreshClipSelection();
@@ -1855,28 +1857,40 @@ void App::addAudioClip(const std::string& source, const std::string& name, doubl
     selectedTrack_ = trackId;
     selectedClip_ = raw->clipId();
     selectedClips_.clear();
+    selectedAutoClips_.clear();
 }
 
-void App::removeSelectedClip() {
-    const std::set<ClipId> ids = currentClipSelection();
-    if (ids.empty()) return;
+void App::removeSelection() {
+    const std::set<ClipId> clipIds = currentClipSelection();
+    const std::set<AutomationClipId> autoIds = selectedAutoClips_;
+    if (clipIds.empty() && autoIds.empty()) return;
 
-    auto compound = std::make_unique<CompoundCommand>(ids.size() > 1 ? "Remove clips" : "Remove clip");
+    const std::size_t count = clipIds.size() + autoIds.size();
+    auto compound = std::make_unique<CompoundCommand>(count > 1 ? "Remove items" : "Remove item");
     bool any = false;
     for (const Track& track : project_.tracks()) {
         for (const Clip& clip : track.clips) {
-            if (ids.count(clip.id) == 0) continue;
+            if (clipIds.count(clip.id) == 0) continue;
             compound->add(std::make_unique<RemoveClipCommand>(track.id, clip.id, "Remove clip"));
+            any = true;
+        }
+        for (const AutomationClip& clip : track.automation) {
+            if (autoIds.count(clip.id) == 0) continue;
+            compound->add(
+                std::make_unique<RemoveAutomationClipCommand>(track.id, clip.id));
             any = true;
         }
     }
     if (!any) {
         selectedClip_ = 0;
+        selectedClips_.clear();
+        selectedAutoClips_.clear();
         return;
     }
     undo_.perform(std::move(compound));
     selectedClips_.clear();
     selectedClip_ = 0;
+    selectedAutoClips_.clear();
 }
 
 void App::addMidiClip() {
@@ -1900,6 +1914,7 @@ void App::addMidiClip() {
     selectedTrack_ = trackId;
     selectedClip_ = raw->clipId();
     selectedClips_.clear();
+    selectedAutoClips_.clear();
 }
 
 void App::openPianoRoll(TrackId track_id, ClipId clip_id) {
@@ -2224,6 +2239,7 @@ void App::pasteClipboard() {
     undo_.perform(std::move(compound));
 
     selectedClips_.clear();
+    selectedAutoClips_.clear();
     selectedClip_ = 0;
     for (AddClipCommand* command : pasted) {
         if (selectedClip_ == 0) selectedClip_ = command->clipId();
@@ -2494,10 +2510,18 @@ bool App::isClipSelected(TrackId track_id, ClipId clip_id) const {
     return track_id == selectedTrack_ && clip_id == selectedClip_;
 }
 
+bool App::isAutomationSelected(AutomationClipId clip_id) const {
+    return selectedAutoClips_.count(clip_id) > 0;
+}
+
 std::set<ClipId> App::currentClipSelection() const {
     if (!selectedClips_.empty()) return selectedClips_;
     if (selectedClip_ != 0) return {selectedClip_};
     return {};
+}
+
+std::set<AutomationClipId> App::currentAutomationSelection() const {
+    return selectedAutoClips_;
 }
 
 void App::refreshClipSelection() {
@@ -2507,15 +2531,11 @@ void App::refreshClipSelection() {
             Rml::Element* element = document_->GetElementById(makeClipId(track.id, clip.id));
             if (element) element->SetClass("selected", isClipSelected(track.id, clip.id));
         }
-    }
-    // Selecting a clip takes focus away from any selected automation strip.
-    if (!currentClipSelection().empty() && selectedAutoClip_ != 0) {
-        if (Rml::Element* element =
-                document_->GetElementById(makeAutomationId(selectedAutoTrack_, selectedAutoClip_))) {
-            element->SetClass("selected", false);
+        for (const AutomationClip& clip : track.automation) {
+            Rml::Element* element =
+                document_->GetElementById(makeAutomationId(track.id, clip.id));
+            if (element) element->SetClass("selected", isAutomationSelected(clip.id));
         }
-        selectedAutoTrack_ = 0;
-        selectedAutoClip_ = 0;
     }
 }
 
@@ -2526,6 +2546,7 @@ void App::beginTimelineSelect(float mouse_x, float mouse_y) {
     boxStartX_ = mouse_x;
     boxStartY_ = mouse_y;
     boxBaseSelection_.clear();
+    boxBaseAutoSelection_.clear();
 
     Rml::ElementPtr box = document_->CreateElement("div");
     box->SetClass("clip-select-box", true);
@@ -2572,7 +2593,22 @@ void App::updateTimelineSelect(float mouse_x, float mouse_y) {
             }
         }
     }
+    std::set<AutomationClipId> autoSelection = boxBaseAutoSelection_;
+    for (const Track& track : project_.tracks()) {
+        for (const AutomationClip& clip : track.automation) {
+            Rml::Element* element = document_->GetElementById(makeAutomationId(track.id, clip.id));
+            if (!element) continue;
+            const double clip_left = element->GetAbsoluteLeft() - origin_x;
+            const double clip_top = element->GetAbsoluteTop() - origin_y;
+            const double clip_right = clip_left + element->GetOffsetWidth();
+            const double clip_bottom = clip_top + element->GetOffsetHeight();
+            if (clip_left < right && clip_right > left && clip_top < bottom && clip_bottom > top) {
+                autoSelection.insert(clip.id);
+            }
+        }
+    }
     selectedClips_ = std::move(selection);
+    selectedAutoClips_ = std::move(autoSelection);
     selectedClip_ = 0;
     refreshClipSelection();
 
@@ -2599,6 +2635,7 @@ void App::updateTimelineSelect(float mouse_x, float mouse_y) {
 void App::endTimelineSelect() {
     if (!boxMoved_) {
         selectedClips_.clear();
+        selectedAutoClips_.clear();
         selectedClip_ = 0;
         refreshClipSelection();
     }
@@ -2608,44 +2645,79 @@ void App::endTimelineSelect() {
     boxElement_ = nullptr;
     boxMoved_ = false;
     boxBaseSelection_.clear();
+    boxBaseAutoSelection_.clear();
     dragMode_ = DragMode::None;
 }
 
-void App::duplicateSelectedClips() {
-    const std::set<ClipId> ids = currentClipSelection();
-    if (ids.empty()) return;
+void App::duplicateSelection() {
+    const std::set<ClipId> clipIds = currentClipSelection();
+    const std::set<AutomationClipId> autoIds = selectedAutoClips_;
+    if (clipIds.empty() && autoIds.empty()) return;
 
-    std::vector<std::pair<TrackId, Clip>> found;
+    std::vector<std::pair<TrackId, Clip>> foundClips;
+    std::vector<std::pair<TrackId, AutomationClip>> foundAuto;
     double min_start = 0.0;
     double max_end = 0.0;
     bool has_bounds = false;
+    auto extendBounds = [&](double start, double end) {
+        if (!has_bounds) {
+            min_start = start;
+            max_end = end;
+            has_bounds = true;
+        } else {
+            min_start = std::min(min_start, start);
+            max_end = std::max(max_end, end);
+        }
+    };
     for (const Track& track : project_.tracks()) {
         for (const Clip& clip : track.clips) {
-            if (ids.count(clip.id) == 0) continue;
-            found.emplace_back(track.id, clip);
-            const double end = clip.startBeats + clip.lengthBeats;
-            if (!has_bounds) {
-                min_start = clip.startBeats;
-                max_end = end;
-                has_bounds = true;
-            } else {
-                min_start = std::min(min_start, clip.startBeats);
-                max_end = std::max(max_end, end);
-            }
+            if (clipIds.count(clip.id) == 0) continue;
+            foundClips.emplace_back(track.id, clip);
+            extendBounds(clip.startBeats, clip.startBeats + clip.lengthBeats);
+        }
+        for (const AutomationClip& clip : track.automation) {
+            if (autoIds.count(clip.id) == 0) continue;
+            foundAuto.emplace_back(track.id, clip);
+            extendBounds(clip.startBeats, clip.startBeats + clip.lengthBeats);
         }
     }
-    if (found.empty()) return;
+    if (foundClips.empty() && foundAuto.empty()) return;
 
     const double shift = max_end - min_start;
-    auto compound = std::make_unique<CompoundCommand>("Duplicate clip");
-    for (auto& entry : found) {
+    auto compound = std::make_unique<CompoundCommand>("Duplicate");
+
+    std::vector<AddClipCommand*> newClips;
+    std::vector<AddAutomationClipCommand*> newAuto;
+    for (auto& entry : foundClips) {
         Clip copy = entry.second;
         copy.startBeats += shift;
         for (MidiNote& note : copy.notes) note.id = project_.allocId();
-        compound->add(
-            std::make_unique<AddClipCommand>(entry.first, std::move(copy), "Duplicate clip"));
+        auto command =
+            std::make_unique<AddClipCommand>(entry.first, std::move(copy), "Duplicate clip");
+        newClips.push_back(command.get());
+        compound->add(std::move(command));
+    }
+    for (auto& entry : foundAuto) {
+        AutomationClip copy = entry.second;
+        copy.id = 0;
+        copy.startBeats += shift;
+        for (AutomationPoint& point : copy.points) point.beat += shift;
+        auto command = std::make_unique<AddAutomationClipCommand>(entry.first, copy,
+                                                                  "Duplicate automation");
+        newAuto.push_back(command.get());
+        compound->add(std::move(command));
     }
     undo_.perform(std::move(compound));
+
+    std::set<ClipId> newClipIds;
+    for (AddClipCommand* command : newClips) newClipIds.insert(command->clipId());
+    std::set<AutomationClipId> newAutoIds;
+    for (AddAutomationClipCommand* command : newAuto) newAutoIds.insert(command->automationId());
+
+    selectedClips_ = std::move(newClipIds);
+    selectedClip_ = 0;
+    selectedAutoClips_ = std::move(newAutoIds);
+    refreshClipSelection();
 }
 
 void App::showContextMenu(float x, float y,
@@ -2996,6 +3068,7 @@ void App::selectTrack(TrackId track_id) {
     selectedTrack_ = track_id;
     selectedClip_ = 0;
     selectedClips_.clear();
+    selectedAutoClips_.clear();
     selectedHeader_ = document_ ? document_->GetElementById(makeTrackId(track_id)) : nullptr;
     if (selectedHeader_) selectedHeader_->SetClass("selected", true);
     refreshClipSelection();
@@ -3584,7 +3657,7 @@ Rml::ElementPtr App::buildAutomationRow(const Track& track) {
 void App::appendAutomationStrip(Rml::Element* row, const Track& track, const AutomationClip& clip) {
     Rml::ElementPtr strip = document_->CreateElement("div");
     strip->SetClass("auto-clip", true);
-    if (track.id == selectedAutoTrack_ && clip.id == selectedAutoClip_) {
+    if (isAutomationSelected(clip.id)) {
         strip->SetClass("selected", true);
     }
     strip->SetId(makeAutomationId(track.id, clip.id));
@@ -4050,49 +4123,15 @@ void App::endAutomationMove() {
     dragMode_ = DragMode::None;
 }
 
-void App::selectAutomation(TrackId track_id, AutomationClipId clip_id) {
-    if (selectedAutoClip_ != 0 &&
-        (selectedAutoTrack_ != track_id || selectedAutoClip_ != clip_id)) {
-        if (Rml::Element* prev = document_->GetElementById(
-                makeAutomationId(selectedAutoTrack_, selectedAutoClip_))) {
-            prev->SetClass("selected", false);
-        }
+void App::selectAutomation(TrackId track_id, AutomationClipId clip_id, bool additive) {
+    (void)track_id;
+    if (!additive) {
+        selectedAutoClips_.clear();
+        selectedClips_.clear();
+        selectedClip_ = 0;
     }
-    selectedAutoTrack_ = track_id;
-    selectedAutoClip_ = clip_id;
-    if (Rml::Element* element = document_->GetElementById(makeAutomationId(track_id, clip_id))) {
-        element->SetClass("selected", true);
-    }
-    // Automation and clip selections are mutually exclusive for the shortcuts.
-    selectedClip_ = 0;
-    selectedClips_.clear();
+    selectedAutoClips_.insert(clip_id);
     refreshClipSelection();
-}
-
-void App::removeSelectedAutomation() {
-    if (selectedAutoClip_ == 0) return;
-    undo_.perform(std::make_unique<RemoveAutomationClipCommand>(selectedAutoTrack_,
-                                                                selectedAutoClip_));
-    selectedAutoTrack_ = 0;
-    selectedAutoClip_ = 0;
-}
-
-void App::duplicateSelectedAutomation() {
-    if (selectedAutoClip_ == 0) return;
-    const AutomationClip* clip = project_.findAutomationClip(selectedAutoTrack_, selectedAutoClip_);
-    if (!clip) return;
-
-    AutomationClip copy = *clip;
-    copy.id = 0;
-    const double offset = std::max(0.25, clip->lengthBeats);
-    copy.startBeats = clip->startBeats + offset;
-    for (AutomationPoint& point : copy.points) point.beat += offset;
-
-    auto command = std::make_unique<AddAutomationClipCommand>(selectedAutoTrack_, copy,
-                                                              "Duplicate automation");
-    AddAutomationClipCommand* raw = command.get();
-    undo_.perform(std::move(command));
-    selectAutomation(selectedAutoTrack_, raw->automationId());
 }
 
 void App::buildClipContent(Rml::Element* content, const Clip& clip) {
@@ -4568,11 +4607,16 @@ void App::ProcessEvent(Rml::Event& event) {
                 TrackId trackId = 0;
                 AutomationClipId clipId = 0;
                 if (parseAutomationId(id, trackId, clipId)) {
-                    selectTrack(trackId);
-                    selectAutomation(trackId, clipId);
-                    showContextMenu(mouse_x, mouse_y,
-                                    {{"ctx:duplicateauto", "Duplicate automation"},
-                                     {"ctx:removeauto", "Delete automation"}});
+                    if (!isAutomationSelected(clipId)) {
+                        selectTrack(trackId);
+                        selectAutomation(trackId, clipId);
+                    }
+                    const bool multi =
+                        currentClipSelection().size() + selectedAutoClips_.size() > 1;
+                    showContextMenu(
+                        mouse_x, mouse_y,
+                        {{"ctx:duplicateauto", multi ? "Duplicate selected" : "Duplicate automation"},
+                         {"ctx:removeauto", multi ? "Delete selected" : "Delete automation"}});
                 }
                 event.StopPropagation();
                 return;
@@ -4584,14 +4628,16 @@ void App::ProcessEvent(Rml::Event& event) {
                 if (parseClipId(id, trackId, clipId)) {
                     if (selectedClips_.count(clipId) == 0) {
                         selectTrack(trackId);
+                        selectedAutoClips_.clear();
                         selectedClip_ = clipId;
                         refreshClipSelection();
                     }
-                    const bool multi = selectedClips_.size() > 1;
+                    const bool multi =
+                        currentClipSelection().size() + selectedAutoClips_.size() > 1;
                     showContextMenu(
                         mouse_x, mouse_y,
-                        {{"ctx:duplicateclip", multi ? "Duplicate clips" : "Duplicate clip"},
-                         {"ctx:removeclip", multi ? "Remove clips" : "Remove clip"}});
+                        {{"ctx:duplicateclip", multi ? "Duplicate selected" : "Duplicate clip"},
+                         {"ctx:removeclip", multi ? "Remove selected" : "Remove clip"}});
                 }
             } else {
                 const std::size_t colon = id.find(':');
@@ -4714,7 +4760,7 @@ void App::ProcessEvent(Rml::Event& event) {
             beginClipResize(element, mouse_x, 2);
             event.StopPropagation();
         } else if (id.rfind("clip:", 0) == 0) {
-            beginClipDrag(element, mouse_x);
+            beginClipDrag(element, mouse_x, event.GetParameter<int>("shift_key", 0) != 0);
         } else if (id.rfind("fader:", 0) == 0) {
             beginFaderDrag(element, mouse_x);
             event.StopPropagation();
@@ -4762,8 +4808,9 @@ void App::ProcessEvent(Rml::Event& event) {
             // Don't stop propagation: RmlUi only emits a following dblclick
             // event if the mousedown was not consumed.
             if (parseAutomationId(id, trackId, clipId)) {
-                selectTrack(trackId);
-                selectAutomation(trackId, clipId);
+                const bool shift = event.GetParameter<int>("shift_key", 0) != 0;
+                if (!shift) selectTrack(trackId);
+                selectAutomation(trackId, clipId, shift);
                 beginAutomationMove(element, mouse_x);
             }
         } else if (id.rfind("aep:", 0) == 0) {
@@ -4886,26 +4933,14 @@ void App::ProcessEvent(Rml::Event& event) {
         Rml::Element* element = event.GetCurrentElement();
         const Rml::String id = element ? element->GetId() : Rml::String();
 
-        if (id == "ctx:duplicateclip") {
-            duplicateSelectedClips();
+        if (id == "ctx:duplicateclip" || id == "ctx:duplicateauto") {
+            duplicateSelection();
             hideContextMenu();
             event.StopPropagation();
             return;
         }
-        if (id == "ctx:removeclip") {
-            removeSelectedClip();
-            hideContextMenu();
-            event.StopPropagation();
-            return;
-        }
-        if (id == "ctx:duplicateauto") {
-            duplicateSelectedAutomation();
-            hideContextMenu();
-            event.StopPropagation();
-            return;
-        }
-        if (id == "ctx:removeauto") {
-            removeSelectedAutomation();
+        if (id == "ctx:removeclip" || id == "ctx:removeauto") {
+            removeSelection();
             hideContextMenu();
             event.StopPropagation();
             return;

@@ -112,7 +112,7 @@ private:
     void syncTempoControl();
 
     void beginSeek(float mouse_x, bool snap);
-    void beginClipDrag(Rml::Element* element, float mouse_x);
+    void beginClipDrag(Rml::Element* element, float mouse_x, bool additive = false);
     void beginWindowDrag(Rml::Element* header, float mouse_x, float mouse_y);
     void updateWindowDrag(float mouse_x, float mouse_y);
     void endWindowDrag();
@@ -129,7 +129,7 @@ private:
     void removeTrack(TrackId track_id);
     void addAudioClip(const std::string& source, const std::string& name, double length_beats);
     void addMidiClip();
-    void removeSelectedClip();
+    void removeSelection();
 
     void scanPlugins();
     void openSlotWindow(TrackId track_id, SlotMode mode, std::uint64_t focus_slot = 0);
@@ -186,9 +186,7 @@ private:
     void beginAutomationMove(Rml::Element* element, float mouse_x);
     void updateAutomationMove(float mouse_x);
     void endAutomationMove();
-    void selectAutomation(TrackId track_id, AutomationClipId clip_id);
-    void removeSelectedAutomation();
-    void duplicateSelectedAutomation();
+    void selectAutomation(TrackId track_id, AutomationClipId clip_id, bool additive = false);
     void renderAutomationCurve(Rml::Element* container, const AutomationClip& clip,
                                double pixels_per_beat, double height, float min_value,
                                float max_value);
@@ -217,9 +215,11 @@ private:
     void updateTimelineSelect(float mouse_x, float mouse_y);
     void endTimelineSelect();
     bool isClipSelected(TrackId track_id, ClipId clip_id) const;
+    bool isAutomationSelected(AutomationClipId clip_id) const;
     std::set<ClipId> currentClipSelection() const;
+    std::set<AutomationClipId> currentAutomationSelection() const;
     void refreshClipSelection();
-    void duplicateSelectedClips();
+    void duplicateSelection();
     void refreshNoteSelection();
     void quantizeNotes();
     void deleteSelectedNotes();
@@ -295,6 +295,7 @@ private:
     float boxStartX_ = 0.0f;
     float boxStartY_ = 0.0f;
     std::set<std::uint64_t> boxBaseSelection_;
+    std::set<AutomationClipId> boxBaseAutoSelection_;
     Rml::Element* boxElement_ = nullptr;
     Rml::Element* slotWindow_ = nullptr;
     Rml::Element* swTitle_ = nullptr;
@@ -324,9 +325,8 @@ private:
     std::uint64_t lastRevision_ = 0;
     TrackId selectedTrack_ = 0;
     ClipId selectedClip_ = 0;
-    TrackId selectedAutoTrack_ = 0;
-    AutomationClipId selectedAutoClip_ = 0;
     std::set<ClipId> selectedClips_;
+    std::set<AutomationClipId> selectedAutoClips_;
     // Keys currently held, used to suppress auto-repeat of global shortcuts.
     std::set<int> keysDown_;
     TrackId contextTrack_ = 0;
