@@ -10,6 +10,8 @@
 #include <unordered_map>
 #include <utility>
 
+#include "plugins/X11Error.h"
+
 namespace mxr {
 namespace {
 
@@ -23,7 +25,10 @@ public:
     }
 
     Display* display() {
-        if (!display_) display_ = XOpenDisplay(nullptr);
+        if (!display_) {
+            display_ = XOpenDisplay(nullptr);
+            x11::installErrorHandler(display_);
+        }
         return display_;
     }
 
@@ -284,7 +289,9 @@ void ClapEditor::onXEvent(const XEvent& event) {
             if (event.xvisibility.window == window_ && !activated_) {
                 activated_ = true;
                 XRaiseWindow(display_, window_);
-                XSetInputFocus(display_, window_, RevertToParent, CurrentTime);
+                if (x11::windowIsFocusable(display_, window_)) {
+                    XSetInputFocus(display_, window_, RevertToParent, CurrentTime);
+                }
                 XSync(display_, False);
             }
             break;
@@ -339,7 +346,9 @@ void ClapEditor::onChildWindowCreated(Window child) {
     sendXEmbedMessage(child, 0 /*XEMBED_EMBEDDED_NOTIFY*/, 0, plugParent_, version);
     XMapWindow(display_, child);
     XResizeWindow(display_, child, width_ > 0 ? width_ : 1, height_ > 0 ? height_ : 1);
-    XSetInputFocus(display_, child, RevertToParent, CurrentTime);
+    if (x11::windowIsFocusable(display_, child)) {
+        XSetInputFocus(display_, child, RevertToParent, CurrentTime);
+    }
     sendXEmbedMessage(child, 1 /*XEMBED_WINDOW_ACTIVATE*/, 0, plugParent_, version);
     sendXEmbedMessage(child, 4 /*XEMBED_FOCUS_IN*/, 0, plugParent_, version);
     XSync(display_, False);

@@ -195,6 +195,27 @@ if(MXR_BUILD_UI)
       URL https://github.com/freetype/freetype/archive/refs/tags/VER-2-13-3.tar.gz
     )
     FetchContent_MakeAvailable(freetype)
+  else()
+    # A system FreeType installed as a static archive still needs its codec
+    # dependencies linked, but FindFreetype does not surface them. Without
+    # this, linking fails with unresolved png_*/inflate* symbols.
+    find_package(ZLIB QUIET)
+    find_package(PNG QUIET)
+    find_package(BZip2 QUIET)
+    set(_ft_codecs "")
+    if(TARGET ZLIB::ZLIB)
+      list(APPEND _ft_codecs ZLIB::ZLIB)
+    endif()
+    if(TARGET PNG::PNG)
+      list(APPEND _ft_codecs PNG::PNG)
+    endif()
+    if(TARGET BZip2::BZip2)
+      list(APPEND _ft_codecs BZip2::BZip2)
+    endif()
+    if(_ft_codecs)
+      set_property(TARGET Freetype::Freetype APPEND PROPERTY
+                   INTERFACE_LINK_LIBRARIES ${_ft_codecs})
+    endif()
   endif()
 
   if(TARGET freetype-interface AND NOT TARGET Freetype::Freetype)

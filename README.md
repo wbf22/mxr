@@ -22,24 +22,15 @@ Known Limitations
 If you really like mxr and would like to support us here's our github sponsers link https://github.com/sponsors/wbf22
 
 
-## Building
-
-Build from source with the helper script (it installs system dependencies on the first run):
-
-```sh
-./dev.sh setup
-./dev.sh run
-```
-
 ## Installing
 
 We've included an .deb installer for linux distros that are debian based. You can download that here:
-https://github.com/wbf22/mxr/releases
+https://github.com/wbf22/mxr/releases/latest
 
 
 ## Getting Started
 
-When you first open a project you'll probably want to get setup with your audio and midi inputs. MXR automatically detects those on your system and puts them in drop down on the top. All you need to do is select the device you want to use. 
+When you first open a mxr you'll probably want to get setup with your audio and midi inputs. MXR automatically detects those on your system and puts them in drop down on the top. All you need to do is select the device you want to use. 
 
 Then you will probably want to install some VST or CLAP plugins on your device. Some of our favorites can be downloaded here:
 
@@ -63,3 +54,21 @@ Here are some of the most useful tips that you'll want to know
 - **trim clips**: grab either end of a clip and click and drag to trim it
 - **record**: hit the 'rec' button on a track
 - **track routing**: by default all tracks route into master at the top, but you can modify track routing by hitting the 'mix' button at the top
+
+## Building
+
+Build from source with the helper script (it installs system dependencies on the first run):
+
+```sh
+./dev.sh setup
+./dev.sh run
+```
+
+
+## Credits
+
+We used a few tools and open source libraries to create mxr, so we wanted to say thanks and mention them:
+- miniaudio by David Reid https://github.com/mackron/miniaudio (we used this for the audio engine mxr is built on)
+- opencode https://opencode.ai/ (an open source ai coding tool like claude code)
+- DeepSeek Ai (We built this app using DeepSeek V4.1 Flash)
+

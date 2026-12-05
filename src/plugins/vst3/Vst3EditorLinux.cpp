@@ -17,6 +17,7 @@
 #include "pluginterfaces/base/funknownimpl.h"
 #include "pluginterfaces/gui/iplugview.h"
 #include "pluginterfaces/vst/ivsteditcontroller.h"
+#include "plugins/X11Error.h"
 
 namespace st = Steinberg;
 namespace vst = Steinberg::Vst;
@@ -37,7 +38,10 @@ public:
     }
 
     Display* display() {
-        if (!display_) display_ = XOpenDisplay(nullptr);
+        if (!display_) {
+            display_ = XOpenDisplay(nullptr);
+            x11::installErrorHandler(display_);
+        }
         return display_;
     }
 
@@ -391,7 +395,9 @@ void Vst3Editor::onXEvent(const XEvent& event) {
                 activated_ = true;
                 XRaiseWindow(display_, window_);
                 const Window target = plugWindow_ ? plugWindow_ : window_;
-                XSetInputFocus(display_, target, RevertToParent, CurrentTime);
+                if (x11::windowIsFocusable(display_, target)) {
+                    XSetInputFocus(display_, target, RevertToParent, CurrentTime);
+                }
                 XSync(display_, False);
             }
             break;
@@ -463,7 +469,9 @@ void Vst3Editor::onChildWindowCreated(Window child) {
     sendXEmbedMessage(child, 0 /*XEMBED_EMBEDDED_NOTIFY*/, 0, plugParent_, version);
     XMapWindow(display_, child);
     XResizeWindow(display_, child, width_ > 0 ? width_ : 1, height_ > 0 ? height_ : 1);
-    XSetInputFocus(display_, child, RevertToParent, CurrentTime);
+    if (x11::windowIsFocusable(display_, child)) {
+        XSetInputFocus(display_, child, RevertToParent, CurrentTime);
+    }
     sendXEmbedMessage(child, 1 /*XEMBED_WINDOW_ACTIVATE*/, 0, plugParent_, version);
     sendXEmbedMessage(child, 4 /*XEMBED_FOCUS_IN*/, 0, plugParent_, version);
     XSync(display_, False);

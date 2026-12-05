@@ -164,6 +164,8 @@ private:
     void ensureRecordingAutomationRow();
     void stopRecording();
     void beginRecordingCapture();
+    // True if an instrument take captured notes/pitch before the downbeat.
+    bool recordingPlayedDuringCountIn() const;
     std::vector<std::pair<int, TrackId>> audioRecordPlan() const;
     void pollMidiInput();
     void recordMidiEvent(const MidiEvent& event);
@@ -362,8 +364,12 @@ private:
     bool recording_ = false;
     bool recordingAudio_ = false;
     // Pre-roll: while true, the transport plays and the metronome counts one
-    // measure before capture actually begins at countInEndBeat_.
+    // measure before the downbeat at countInEndBeat_. Audio capture opens at
+    // that downbeat; instrument takes already capture from the count-in start.
     bool countInActive_ = false;
+    // True for the whole take when it was armed with a count-in, so the stop
+    // path knows it may trim unused count-in silence.
+    bool recordingCountIn_ = false;
     double countInEndBeat_ = 0.0;
     TrackId recordingTrack_ = 0;
     double recordingStartBeat_ = 0.0;

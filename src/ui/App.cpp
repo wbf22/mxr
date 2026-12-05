@@ -681,15 +681,31 @@ void App::frame() {
     }
     if (recording_ && !project_.transport().playing.load()) stopRecording();
     // Finish the count-in pre-roll and switch to capturing at the downbeat.
+    // Instrument takes keep any notes captured during the count-in; audio
+    // capture begins here so the metronome clicks are not recorded.
     if (countInActive_ && project_.transport().playing.load() &&
         project_.transport().positionBeats.load() >= countInEndBeat_) {
         countInActive_ = false;
-        recordingStartBeat_ = countInEndBeat_;
-        recordingNotes_.clear();
-        recordingPitch_.clear();
-        activeNotes_.clear();
+        // The count-in is visually silent, so the strip only appears now. If no
+        // instrument notes were played before the downbeat, start it at the
+        // record position instead of the count-in; otherwise keep the early take.
+        if (recordingCountIn_ && !recordingAudio_ && !recordingPlayedDuringCountIn()) {
+            recordingStartBeat_ = countInEndBeat_;
+        }
         beginRecordingCapture();
         ensureRecordingPreview();
+        // The strip only exists from here, so draw any notes captured early.
+        if (recordingClipElement_ && recordingStartBeat_ < countInEndBeat_) {
+            const double now = project_.transport().positionBeats.load();
+            for (const MidiNote& note : recordingNotes_) {
+                appendRecordingNote(note.pitch, note.startBeats, note.lengthBeats);
+            }
+            for (const auto& active : activeNotes_) {
+                recordingActiveElements_[active.first] = appendRecordingNote(
+                    active.first, active.second.first,
+                    std::max(0.02, now - active.second.first));
+            }
+        }
     }
     pollMidiInput();
     if (recordingAudio_) engine_.pollAudioRecording();
@@ -734,6 +750,11 @@ void App::frame() {
     syncTrackHeaders();
     updatePlayhead();
     context_->Update();
+
+    // Rebuilding the timeline recreates the lane viewports, so any scroll set
+    // before layout is clamped to zero (the new content has no width yet).
+    // Reapply once layout has run so the horizontal offset survives edits.
+    applyTimelineScroll();
 
     if (prCenterPending_ && prScroll_ && prGrid_) {
         prCenterPending_ = false;
@@ -1341,7 +1362,10 @@ bool App::isEditingTrackName() const {
 
 void App::updatePlayhead() {
     if (!ruler_ || !playhead_ || !playheadClip_) return;
-    const double position = project_.transport().positionBeats.load();
+    // Park the playhead at the record start while the count-in rolls back, so
+    // it does not jump backwards a measure before capture begins.
+    const double position =
+        countInActive_ ? countInEndBeat_ : project_.transport().positionBeats.load();
     // Offset relative to the clipped lane region so the playhead cannot slide
     // over the track headers when the timeline is scrolled left.
     const float offset = ruler_->GetAbsoluteLeft() - playheadClip_->GetAbsoluteLeft();
@@ -3205,6 +3229,10 @@ void App::startRecording(TrackId track_id) {
 
     recording_ = true;
     recordingTrack_ = track_id;
+    // Provisional for the count-in: instrument takes capture MIDI during the
+    // pre-roll, audio takes defer opening the input to the downbeat.
+    recordingAudio_ = !track->instrument.has_value();
+    recordingCountIn_ = false;
     const double recordStart =
         std::clamp(snap(project_.transport().positionBeats.load()), 0.0, timelineBeats_);
     recordingStartBeat_ = recordStart;
@@ -3226,10 +3254,16 @@ void App::startRecording(TrackId track_id) {
         const double measure = std::max(1.0, ts.numerator * 4.0 / ts.denominator);
         countInEndBeat_ = recordStart;
         countInActive_ = true;
+        recordingCountIn_ = true;
         project_.transport().positionBeats.store(recordStart - measure);
-        // Monitor the instrument while the metronome counts, but hold off on
-        // opening the audio input so the count-in itself is not captured.
-        if (track->instrument) engine_.setArmedTrack(track_id);
+        if (track->instrument) {
+            // Start the take at the count-in so notes played early are kept;
+            // unplayed count-in silence is trimmed at the downbeat.
+            recordingStartBeat_ = recordStart - measure;
+            engine_.setArmedTrack(track_id);
+        }
+        // Audio input stays closed during the count-in so the clicks are not
+        // captured; it opens at the downbeat in beginRecordingCapture().
     } else {
         countInActive_ = false;
         beginRecordingCapture();
@@ -3239,7 +3273,7 @@ void App::startRecording(TrackId track_id) {
         button->SetClass("active", true);
     }
 
-    if (!countInActive_) ensureRecordingPreview();
+    ensureRecordingPreview();
 }
 
 void App::beginRecordingCapture() {
@@ -3256,6 +3290,19 @@ void App::beginRecordingCapture() {
     }
 }
 
+bool App::recordingPlayedDuringCountIn() const {
+    for (const MidiNote& note : recordingNotes_) {
+        if (note.startBeats < countInEndBeat_) return true;
+    }
+    for (const auto& active : activeNotes_) {
+        if (active.second.first < countInEndBeat_) return true;
+    }
+    for (const AutomationPoint& point : recordingPitch_) {
+        if (point.beat < countInEndBeat_) return true;
+    }
+    return false;
+}
+
 std::vector<std::pair<int, TrackId>> App::audioRecordPlan() const {
     std::vector<std::pair<int, TrackId>> plan;
     const std::vector<TrackId>& routes = project_.audioInputRoutes();
@@ -3268,7 +3315,9 @@ std::vector<std::pair<int, TrackId>> App::audioRecordPlan() const {
 }
 
 void App::ensureRecordingPreview() {
-    if (!recording_ || countInActive_) return;
+    if (!recording_) return;
+    // The count-in is visually silent: no recording strip until it finishes.
+    if (countInActive_) return;
 
     if (recordingAudio_) {
         if (!audioRecordPreviews_.empty()) return;
@@ -3379,6 +3428,7 @@ void App::stopRecording() {
         countInActive_ = false;
         recording_ = false;
         recordingAudio_ = false;
+        recordingCountIn_ = false;
         recordingTrack_ = 0;
         recordingNotes_.clear();
         recordingPitch_.clear();
@@ -3464,6 +3514,7 @@ void App::stopRecording() {
         }
         recording_ = false;
         recordingAudio_ = false;
+        recordingCountIn_ = false;
         recordingTrack_ = 0;
         recordingClipElement_ = nullptr;
         recordingAutoRow_ = nullptr;
@@ -3488,6 +3539,12 @@ void App::stopRecording() {
     }
     activeNotes_.clear();
 
+    // Instrument takes capture during the count-in. If nothing was actually
+    // played before the downbeat, drop the silent count-in so the clip starts
+    // where recording was armed; otherwise keep the early notes.
+    double clipStart = recordingStartBeat_;
+    if (recordingCountIn_ && !recordingPlayedDuringCountIn()) clipStart = countInEndBeat_;
+
     double end = beat;
     for (const MidiNote& note : recordingNotes_) {
         end = std::max(end, note.startBeats + note.lengthBeats);
@@ -3498,14 +3555,14 @@ void App::stopRecording() {
     int commands = 0;
     AddClipCommand* rawClip = nullptr;
 
-    if (end - recordingStartBeat_ >= 0.05) {
+    if (end - clipStart >= 0.05) {
         Clip clip;
         clip.type = ClipType::Midi;
         clip.name = "MIDI";
-        clip.startBeats = recordingStartBeat_;
-        clip.lengthBeats = std::max(0.25, end - recordingStartBeat_);
+        clip.startBeats = clipStart;
+        clip.lengthBeats = std::max(0.25, end - clipStart);
         clip.notes = recordingNotes_;
-        for (MidiNote& note : clip.notes) note.startBeats -= recordingStartBeat_;
+        for (MidiNote& note : clip.notes) note.startBeats -= clipStart;
 
         auto clipCommand = std::make_unique<AddClipCommand>(track, clip, "Record MIDI");
         rawClip = clipCommand.get();
@@ -3522,7 +3579,7 @@ void App::stopRecording() {
         lane.points = recordingPitch_;
         normalizeAutomationPoints(lane.points);
         double laneEnd = end;
-        lane.startBeats = recordingStartBeat_;
+        lane.startBeats = clipStart;
         if (!lane.points.empty()) {
             lane.startBeats = std::min(lane.startBeats, lane.points.front().beat);
             laneEnd = std::max(laneEnd, lane.points.back().beat);
@@ -3545,6 +3602,7 @@ void App::stopRecording() {
     }
 
     recording_ = false;
+    recordingCountIn_ = false;
     recordingTrack_ = 0;
     recordingNotes_.clear();
     recordingPitch_.clear();
@@ -3568,7 +3626,7 @@ void App::pollMidiInput() {
 }
 
 void App::recordMidiEvent(const MidiEvent& event) {
-    if (!recording_ || countInActive_ || recordingAudio_ || recordingTrack_ == 0) return;
+    if (!recording_ || recordingAudio_ || recordingTrack_ == 0) return;
 
     // Pitch bend is captured into a Pitch Bend automation lane; other CC is
     // live-only for now.
