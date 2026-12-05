@@ -34,7 +34,7 @@ Build from source with the helper script (it installs system dependencies on the
 ## Installing
 
 We've included an .deb installer for linux distros that are debian based. You can download that here:
-downloads/mxr_0.1.0_amd64.deb
+https://github.com/wbf22/mxr/releases
 
 
 ## Getting Started
