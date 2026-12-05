@@ -157,7 +157,7 @@
 			<button data-event-click="close_ae">Close</button>
 		</div>
 		<div id="ae-body">
-			<div id="ae-ruler"></div>
+			<div id="ae-ruler"><div id="ae-ruler-content"></div></div>
 			<div id="ae-scroll">
 				<div id="ae-grid"></div>
 			</div>
@@ -187,7 +187,7 @@
 				<div id="pr-keys"></div>
 			</div>
 			<div id="pr-main">
-				<div id="pr-ruler"></div>
+				<div id="pr-ruler"><div id="pr-ruler-content"></div></div>
 				<div id="pr-scroll">
 					<div id="pr-grid"></div>
 				</div>

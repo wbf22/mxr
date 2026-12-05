@@ -1114,6 +1114,11 @@ scrollbarcorner {
 	border-bottom: 1dp #2a2d3a;
 }
 
+#pr-ruler-content {
+	position: relative;
+	height: 18dp;
+}
+
 .pr-bar-label {
 	position: absolute;
 	top: 2dp;
@@ -1362,6 +1367,11 @@ scrollbarcorner {
 	overflow: hidden;
 	background: #1b1d27;
 	border-bottom: 1dp #2a2d3a;
+}
+
+#ae-ruler-content {
+	position: relative;
+	height: 18dp;
 }
 
 #ae-scroll {

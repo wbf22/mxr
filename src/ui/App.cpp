@@ -458,6 +458,7 @@ bool App::init() {
     prGrid_ = document_->GetElementById("pr-grid");
     prScroll_ = document_->GetElementById("pr-scroll");
     prRuler_ = document_->GetElementById("pr-ruler");
+    prRulerContent_ = document_->GetElementById("pr-ruler-content");
     prGridSelect_ = document_->GetElementById("pr-grid-select");
     tsNumSelect_ =
         rmlui_dynamic_cast<Rml::ElementFormControlSelect*>(document_->GetElementById("ts-num"));
@@ -488,6 +489,7 @@ bool App::init() {
     autoEditorHeader_ = document_->GetElementById("ae-header");
     autoEditorGrid_ = document_->GetElementById("ae-grid");
     autoEditorRuler_ = document_->GetElementById("ae-ruler");
+    autoEditorRulerContent_ = document_->GetElementById("ae-ruler-content");
     autoEditorScroll_ = document_->GetElementById("ae-scroll");
     autoEditorTitle_ = document_->GetElementById("ae-title");
     if (!ruler_ || !playhead_ || !rows_ || !timeline_ || !pianoRoll_ || !prKeys_ || !prGrid_)
@@ -540,7 +542,7 @@ void App::shutdown() {
     context_ = nullptr;
     document_ = nullptr;
     timeline_ = ruler_ = playhead_ = playheadClip_ = rows_ = nullptr;
-    pianoRoll_ = prKeys_ = prGrid_ = prScroll_ = prRuler_ = prHeader_ = nullptr;
+    pianoRoll_ = prKeys_ = prGrid_ = prScroll_ = prRuler_ = prRulerContent_ = prHeader_ = nullptr;
     slotWindow_ = swTitle_ = swChain_ = swList_ = nullptr;
     keyboardWindow_ = keyboardKeys_ = nullptr;
     mixWindow_ = mixList_ = nullptr;
@@ -783,6 +785,14 @@ void App::frame() {
         prScroll_->SetScrollTop(top);
         if (prKeys_) prKeys_->SetScrollTop(top);
     }
+    // Plugins with an OpenGL editor (e.g. Dragonfly, which runs its Pugl UI on
+    // this thread through our IRunLoop) make their GL context current and leave
+    // it that way, which would send RmlUi's drawing into the wrong context and
+    // leave the mxr window frozen. Re-make our context current before drawing.
+    if (GLFWwindow* window = glfwGetCurrentContext()) {
+        glfwMakeContextCurrent(window);
+    }
+
     Backend::BeginFrame();
     context_->Render();
     Backend::PresentFrame();
@@ -2245,15 +2255,16 @@ void App::buildPianoRoll() {
     prGrid_->SetProperty("width", px(prTotalBeats_ * prPixelsPerBeat_));
     prGrid_->SetProperty("height", px(kPrRows * prRowHeight_));
 
-    if (prRuler_) {
-        prRuler_->SetInnerRML("");
+    if (prRulerContent_) {
+        prRulerContent_->SetInnerRML("");
+        prRulerContent_->SetProperty("width", px(prTotalBeats_ * prPixelsPerBeat_));
         for (const auto& mark : barMarks) {
             const double local = mark.first - clip->startBeats;
             Rml::ElementPtr label = document_->CreateElement("div");
             label->SetClass("pr-bar-label", true);
             label->SetProperty("left", px(local * prPixelsPerBeat_ + 3));
             label->SetInnerRML(std::to_string(mark.second));
-            prRuler_->AppendChild(std::move(label));
+            prRulerContent_->AppendChild(std::move(label));
         }
     }
 
@@ -4218,15 +4229,16 @@ void App::buildAutomationEditor() {
     const auto barMarks =
         collectBarMarks(clip.startBeats, clip.startBeats + clip.lengthBeats);
 
-    if (autoEditorRuler_) {
-        autoEditorRuler_->SetInnerRML("");
+    if (autoEditorRulerContent_) {
+        autoEditorRulerContent_->SetInnerRML("");
+        autoEditorRulerContent_->SetProperty("width", px(width));
         for (const auto& mark : barMarks) {
             const double local = mark.first - clip.startBeats;
             Rml::ElementPtr label = document_->CreateElement("div");
             label->SetClass("ae-bar-label", true);
             label->SetProperty("left", px(local * ppb + 3));
             label->SetInnerRML(std::to_string(mark.second));
-            autoEditorRuler_->AppendChild(std::move(label));
+            autoEditorRulerContent_->AppendChild(std::move(label));
         }
     }
 

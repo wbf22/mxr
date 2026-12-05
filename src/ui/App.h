@@ -297,6 +297,7 @@ private:
     Rml::Element* prGrid_ = nullptr;
     Rml::Element* prScroll_ = nullptr;
     Rml::Element* prRuler_ = nullptr;
+    Rml::Element* prRulerContent_ = nullptr;
     Rml::Element* prGridSelect_ = nullptr;
     bool prCenterPending_ = false;
     int prCenterPitch_ = 60;
@@ -448,6 +449,7 @@ private:
     Rml::Element* autoEditorHeader_ = nullptr;
     Rml::Element* autoEditorGrid_ = nullptr;
     Rml::Element* autoEditorRuler_ = nullptr;
+    Rml::Element* autoEditorRulerContent_ = nullptr;
     Rml::Element* autoEditorScroll_ = nullptr;
     Rml::Element* autoEditorTitle_ = nullptr;
     TrackId autoEditTrack_ = 0;
