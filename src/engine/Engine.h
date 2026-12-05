@@ -226,6 +226,10 @@ private:
                               double segmentStartSeconds, int frames, const ProcessContext& ctx);
     void renderIdle(float* interleaved, int channels, int frames);
     void flushNotesOff(float* interleaved, int channels, int frames);
+    // At a loop seam, queues note-offs for instrument notes that sustain across
+    // `loopEndSeconds` so they do not hang when playback jumps back.
+    void releaseNotesAcrossLoop(const RenderPlan& plan, const std::vector<TempoChange>& tempoMap,
+                                double loopEndSeconds);
     void startMidiInput();
 
     // Metronome: two pre-rendered clicks (accented downbeat and regular beat)

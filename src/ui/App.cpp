@@ -444,9 +444,12 @@ bool App::init() {
     if (!document_) return false;
 
     ruler_ = document_->GetElementById("ruler");
+    rulerTicks_ = document_->GetElementById("ruler-ticks");
     rulerClip_ = document_->GetElementById("ruler-clip");
+    loopBar_ = document_->GetElementById("loop-bar");
     playhead_ = document_->GetElementById("playhead");
     playheadClip_ = document_->GetElementById("playhead-clip");
+    loopOverlay_ = document_->GetElementById("loop-overlay");
     rows_ = document_->GetElementById("track-rows");
     metronomeBtn_ = document_->GetElementById("metronome-btn");
     timeline_ = document_->GetElementById("timeline");
@@ -496,6 +499,7 @@ bool App::init() {
         return false;
 
     ruler_->AddEventListener("mousedown", this);
+    ruler_->AddEventListener("dblclick", this);
     if (rows_) rows_->AddEventListener("mousedown", this);
     if (timeline_) timeline_->AddEventListener("mousescroll", this);
     if (timelineThumb_) timelineThumb_->AddEventListener("mousedown", this);
@@ -542,6 +546,7 @@ void App::shutdown() {
     context_ = nullptr;
     document_ = nullptr;
     timeline_ = ruler_ = playhead_ = playheadClip_ = rows_ = nullptr;
+    rulerTicks_ = loopBar_ = loopOverlay_ = nullptr;
     pianoRoll_ = prKeys_ = prGrid_ = prScroll_ = prRuler_ = prRulerContent_ = prHeader_ = nullptr;
     slotWindow_ = swTitle_ = swChain_ = swList_ = nullptr;
     keyboardWindow_ = keyboardKeys_ = nullptr;
@@ -761,6 +766,7 @@ void App::frame() {
     engine_.syncTrackGains(project_);
     syncTrackHeaders();
     updatePlayhead();
+    updateLoopRegion();
     context_->Update();
 
     // Rebuilding the timeline recreates the lane viewports, so any scroll set
@@ -995,7 +1001,8 @@ std::vector<std::pair<double, int>> App::collectBarMarks(double fromBeat, double
 }
 
 void App::buildRulerTicks() {
-    ruler_->SetInnerRML("");
+    Rml::Element* ticks = rulerTicks_ ? rulerTicks_ : ruler_;
+    ticks->SetInnerRML("");
 
     std::vector<double> barPositions;
     for (const auto& mark : collectBarMarks(0.0, timelineBeats_)) {
@@ -1011,7 +1018,7 @@ void App::buildRulerTicks() {
         label->SetInnerRML(std::to_string(mark.second));
         tick->AppendChild(std::move(label));
 
-        ruler_->AppendChild(std::move(tick));
+        ticks->AppendChild(std::move(tick));
     }
 
     for (int beat = 0; beat <= static_cast<int>(timelineBeats_); ++beat) {
@@ -1027,10 +1034,11 @@ void App::buildRulerTicks() {
         Rml::ElementPtr tick = document_->CreateElement("div");
         tick->SetClass("tick", true);
         tick->SetProperty("left", px(beatToX(beat)));
-        ruler_->AppendChild(std::move(tick));
+        ticks->AppendChild(std::move(tick));
     }
 
     refreshTimelineWidth();
+    updateLoopRegion();
 }
 
 void App::rebuildTimeline() {
@@ -1582,6 +1590,79 @@ void App::beginSeek(float mouse_x, bool snapToGrid) {
     project_.transport().positionBeats.store(beat);
     dragMode_ = DragMode::Seek;
     lastPlayheadLeft_ = -1.0f;
+}
+
+void App::beginLoopDrag(float mouse_x, bool snapToGrid) {
+    const double left = ruler_->GetAbsoluteLeft();
+    double beat = std::clamp(xToBeat(mouse_x - left), 0.0, timelineBeats_);
+    if (snapToGrid) beat = std::clamp(snap(beat), 0.0, timelineBeats_);
+    loopDragAnchorBeats_ = beat;
+    loopDragAnchorX_ = mouse_x;
+    loopDragSnap_ = snapToGrid;
+    loopDragMoved_ = false;
+    dragMode_ = DragMode::Loop;
+}
+
+void App::updateLoopDrag(float mouse_x) {
+    // Ignore the jitter of a plain click; only a real drag draws a loop.
+    if (!loopDragMoved_ && std::fabs(mouse_x - loopDragAnchorX_) < 3.0f) return;
+    loopDragMoved_ = true;
+
+    const double left = ruler_->GetAbsoluteLeft();
+    double beat = std::clamp(xToBeat(mouse_x - left), 0.0, timelineBeats_);
+    if (loopDragSnap_) beat = std::clamp(snap(beat), 0.0, timelineBeats_);
+
+    const double start = std::min(loopDragAnchorBeats_, beat);
+    const double end = std::max(loopDragAnchorBeats_, beat);
+    if (end - start <= 1e-6) return;
+
+    Transport& transport = project_.transport();
+    transport.loopStartBeats.store(start);
+    transport.loopEndBeats.store(end);
+    transport.loopEnabled.store(true);
+    updateLoopRegion();
+}
+
+void App::endLoopDrag() {
+    // A press with no drag is a seek, exactly as before.
+    if (!loopDragMoved_) beginSeek(loopDragAnchorX_, loopDragSnap_);
+    dragMode_ = DragMode::None;
+    loopDragMoved_ = false;
+}
+
+void App::updateLoopRegion() {
+    if (!loopOverlay_ || !ruler_ || !playheadClip_) return;
+    const Transport& transport = project_.transport();
+    const double start = transport.loopStartBeats.load();
+    const double end = transport.loopEndBeats.load();
+    if (!transport.loopEnabled.load() || end - start <= 1e-6) {
+        loopOverlay_->SetClass("hidden", true);
+        if (loopBar_) loopBar_->SetClass("hidden", true);
+        return;
+    }
+    const double width = std::max(1.0, beatToX(end) - beatToX(start));
+
+    // Mirror the playhead's offset math so both overlays scroll with the ruler.
+    const double offset = ruler_->GetAbsoluteLeft() - playheadClip_->GetAbsoluteLeft();
+    loopOverlay_->SetClass("hidden", false);
+    loopOverlay_->SetProperty("left", px(offset + beatToX(start)));
+    loopOverlay_->SetProperty("width", px(width));
+
+    // The measure-bar highlight shares the same scroll offset; its height comes
+    // from CSS so it covers just the ruler row.
+    if (loopBar_) {
+        loopBar_->SetClass("hidden", false);
+        loopBar_->SetProperty("left", px(offset + beatToX(start)));
+        loopBar_->SetProperty("width", px(width));
+    }
+}
+
+void App::clearLoop() {
+    Transport& transport = project_.transport();
+    transport.loopEnabled.store(false);
+    transport.loopStartBeats.store(0.0);
+    transport.loopEndBeats.store(0.0);
+    updateLoopRegion();
 }
 
 void App::beginClipDrag(Rml::Element* element, float mouse_x, bool additive) {
@@ -5184,9 +5265,10 @@ void App::ProcessEvent(Rml::Event& event) {
             return;
         }
         if (id == "ruler") {
+            // Don't stop propagation: RmlUi only emits a following dblclick if
+            // the mousedown was not consumed (needed to clear the loop).
             const bool alt = event.GetParameter<int>("alt_key", 0) != 0;
-            beginSeek(mouse_x, !alt);
-            event.StopPropagation();
+            beginLoopDrag(mouse_x, !alt);
         } else if (id == "newtrack") {
             addTrack();
             event.StopPropagation();
@@ -5365,6 +5447,9 @@ void App::ProcessEvent(Rml::Event& event) {
             updateAutomationPointDrag(move_x, move_y);
         } else if (dragMode_ == DragMode::WindowMove) {
             updateWindowDrag(move_x, move_y);
+        } else if (dragMode_ == DragMode::Loop) {
+            updateLoopDrag(move_x);
+            event.StopPropagation();
         } else if (dragMode_ != DragMode::None) {
             const bool alt = event.GetParameter<int>("alt_key", 0) != 0;
             updateDrag(move_x, move_y, !alt);
@@ -5409,6 +5494,11 @@ void App::ProcessEvent(Rml::Event& event) {
         }
         if (dragMode_ == DragMode::WindowMove) {
             endWindowDrag();
+            event.StopPropagation();
+            return;
+        }
+        if (dragMode_ == DragMode::Loop) {
+            endLoopDrag();
             event.StopPropagation();
             return;
         }
@@ -5514,6 +5604,18 @@ void App::ProcessEvent(Rml::Event& event) {
                 const Clip* clip = project_.findClip(trackId, clipId);
                 if (clip && clip->type == ClipType::Midi) {
                     openPianoRoll(trackId, clipId);
+                    event.StopPropagation();
+                }
+            }
+        } else if (current == ruler_) {
+            // Double-click inside an enabled loop clears it.
+            if (project_.transport().loopEnabled.load()) {
+                const float mouse_x = event.GetParameter<float>("mouse_x", 0.0f);
+                const double beat = xToBeat(mouse_x - ruler_->GetAbsoluteLeft());
+                const double start = project_.transport().loopStartBeats.load();
+                const double end = project_.transport().loopEndBeats.load();
+                if (beat >= start && beat <= end) {
+                    clearLoop();
                     event.StopPropagation();
                 }
             }

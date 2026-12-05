@@ -17,6 +17,11 @@ struct Transport {
     std::atomic<double> positionBeats{0.0};
     std::atomic<double> tempo{120.0};
     std::atomic<bool> metronome{false};
+    // Loop region, read by the audio thread each block. `loopEnd <= loopStart`
+    // (or disabled) means no looping.
+    std::atomic<bool> loopEnabled{false};
+    std::atomic<double> loopStartBeats{0.0};
+    std::atomic<double> loopEndBeats{0.0};
 };
 
 // A time signature change taking effect at `positionBeats` and remaining in

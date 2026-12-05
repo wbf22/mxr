@@ -71,7 +71,8 @@ private:
         SelectBox,
         TimelineSelect,
         TimelineScroll,
-        WindowMove
+        WindowMove,
+        Loop
     };
     enum class SlotMode { None, Source, Plugins };
 
@@ -127,6 +128,11 @@ private:
     void syncTempoControl();
 
     void beginSeek(float mouse_x, bool snap);
+    void beginLoopDrag(float mouse_x, bool snap);
+    void updateLoopDrag(float mouse_x);
+    void endLoopDrag();
+    void updateLoopRegion();
+    void clearLoop();
     void beginClipDrag(Rml::Element* element, float mouse_x, bool additive = false);
     void buildDragGroup(double draggedStart);
     void commitDragGroup(double delta);
@@ -284,6 +290,7 @@ private:
     Rml::ElementDocument* document_ = nullptr;
     Rml::Element* timeline_ = nullptr;
     Rml::Element* ruler_ = nullptr;
+    Rml::Element* rulerTicks_ = nullptr;
     Rml::Element* rulerClip_ = nullptr;
     Rml::Element* playhead_ = nullptr;
     Rml::Element* playheadClip_ = nullptr;
@@ -334,6 +341,12 @@ private:
     bool lastPlaying_ = false;
     bool lastMetronome_ = false;
     float lastPlayheadLeft_ = -1.0f;
+    Rml::Element* loopOverlay_ = nullptr;
+    Rml::Element* loopBar_ = nullptr;
+    double loopDragAnchorBeats_ = 0.0;
+    float loopDragAnchorX_ = 0.0f;
+    bool loopDragMoved_ = false;
+    bool loopDragSnap_ = true;
 
     double uiScale_ = 1.0;
     double pixelsPerSecond_ = 80.0;

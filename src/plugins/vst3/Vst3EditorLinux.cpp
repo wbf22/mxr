@@ -90,6 +90,10 @@ public:
     void poll() {
         if (windows_.empty() && handlers_.empty() && timers_.empty()) return;
 
+        // Plugin toolkits reset the process-global X error handler, so make ours
+        // active again before any plugin code runs and can raise.
+        x11::ensureErrorHandler();
+
         Display* dpy = display();
         const int xfd = dpy ? ConnectionNumber(dpy) : -1;
 
@@ -110,7 +114,10 @@ public:
             if (it == handlers_.end()) continue;
             // A handler may mutate the map; invoke a snapshot.
             const std::vector<xn::IEventHandler*> handlers = it->second;
-            for (xn::IEventHandler* handler : handlers) handler->onFDIsSet(p.fd);
+            for (xn::IEventHandler* handler : handlers) {
+                x11::ensureErrorHandler();
+                handler->onFDIsSet(p.fd);
+            }
         }
 
         fireTimers();
@@ -234,7 +241,11 @@ bool Vst3Editor::show() {
     if (window_) {
         XMapWindow(display_, plugParent_);
         XMapWindow(display_, window_);
-        XRaiseWindow(display_, window_);
+        x11::activateWindow(display_, window_);
+        const Window target = plugWindow_ ? plugWindow_ : window_;
+        if (x11::windowIsFocusable(display_, target)) {
+            XSetInputFocus(display_, target, RevertToParent, CurrentTime);
+        }
         XFlush(display_);
         visible_ = true;
         return true;
@@ -429,6 +440,7 @@ void Vst3Editor::onXEvent(const XEvent& event) {
 void Vst3Editor::sendXEmbedMessage(Window target, long message, long detail, long data1,
                                    long data2) {
     if (!display_ || !target || xEmbedAtom_ == None) return;
+    if (!x11::windowExists(display_, target)) return;
     XEvent event{};
     event.xclient.type = ClientMessage;
     event.xclient.window = target;

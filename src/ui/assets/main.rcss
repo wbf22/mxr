@@ -574,6 +574,26 @@ button.primary:hover {
 	pointer-events: none;
 }
 
+#loop-overlay {
+	position: absolute;
+	top: 28dp;
+	bottom: 0;
+	background-color: rgba(90, 150, 255, 0.16);
+	border-left: 1dp #6aa0ff;
+	border-right: 1dp #6aa0ff;
+	pointer-events: none;
+}
+
+#loop-bar {
+	position: absolute;
+	top: 0;
+	height: 28dp;
+	background-color: rgba(90, 150, 255, 0.28);
+	border-left: 1dp #6aa0ff;
+	border-right: 1dp #6aa0ff;
+	pointer-events: none;
+}
+
 #timeline-hscroll {
 	position: absolute;
 	left: 200dp;

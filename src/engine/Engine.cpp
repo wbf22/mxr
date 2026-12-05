@@ -537,6 +537,30 @@ void Engine::flushNotesOff(float* interleaved, int channels, int frames) {
     applyMaster(plan, interleaved, channels, count, ctx);
 }
 
+void Engine::releaseNotesAcrossLoop(const RenderPlan& plan,
+                                    const std::vector<TempoChange>& tempoMap,
+                                    double loopEndSeconds) {
+    for (const auto& track : plan.tracks) {
+        if (!track->instrument || track->notes.empty()) continue;
+
+        MidiEvent offs[256];
+        int count = 0;
+        for (const RenderMidiNote& note : track->notes) {
+            if (count >= 256) break;
+            const double noteStart = timeAt(tempoMap, note.startBeats);
+            const double noteEnd = timeAt(tempoMap, note.startBeats + note.lengthBeats);
+            if (noteStart < loopEndSeconds && noteEnd > loopEndSeconds) {
+                MidiEvent e;
+                e.type = MidiEvent::Type::NoteOff;
+                e.pitch = note.pitch;
+                e.velocity = 0.0f;
+                offs[count++] = e;
+            }
+        }
+        if (count > 0) track->instrument->processMidi(ProcessContext{}, offs, count);
+    }
+}
+
 void Engine::buildMetronomeClicks() {
     const int length = std::max(1, static_cast<int>(sampleRate_ * 0.045));
     auto fill = [&](std::vector<float>& buffer, double frequency, float gain) {
@@ -639,6 +663,13 @@ void Engine::render(float* interleaved, int channels, int frames) {
     double beats = transport.positionBeats.load();
     double seconds = timeAt(tempoMap, beats);
 
+    // Loop region (control-thread atomics). Only active when it has length.
+    const double loopStart = transport.loopStartBeats.load(std::memory_order_relaxed);
+    const double loopEnd = transport.loopEndBeats.load(std::memory_order_relaxed);
+    const bool looping =
+        transport.loopEnabled.load(std::memory_order_relaxed) && loopEnd - loopStart > 1e-6;
+    const double loopEndSeconds = looping ? timeAt(tempoMap, loopEnd) : 0.0;
+
     // (Re)start the metronome grid after play or a seek while playing.
     if (!metroScheduleSet_ || std::fabs(beats - lastRenderEndBeat_) > 1e-3) {
         resetMetronomeSchedule(beats);
@@ -657,6 +688,14 @@ void Engine::render(float* interleaved, int channels, int frames) {
             const double framesToChange = (nextChange - beats) * framesPerBeat;
             if (framesToChange < static_cast<double>(count)) {
                 count = std::max(1, static_cast<int>(std::ceil(framesToChange)));
+            }
+        }
+        // Likewise keep the sub-block inside the loop so we can wrap exactly at
+        // the loop end instead of overshooting it.
+        if (looping) {
+            const double framesToLoopEnd = (loopEnd - beats) * framesPerBeat;
+            if (framesToLoopEnd > 0.0 && framesToLoopEnd < static_cast<double>(count)) {
+                count = std::max(1, static_cast<int>(std::ceil(framesToLoopEnd)));
             }
         }
 
@@ -703,6 +742,17 @@ void Engine::render(float* interleaved, int channels, int frames) {
         base += count;
         beats += count / framesPerBeat;
         seconds += count / sampleRate_;
+
+        if (looping && beats >= loopEnd - 1e-9) {
+            // Release notes that sustain across the seam so they do not hang when
+            // playback jumps back; any that re-enter the loop are retriggered.
+            if (plan) {
+                releaseNotesAcrossLoop(*plan, tempoMap, loopEndSeconds);
+            }
+            beats = loopStart + std::fmod(beats - loopEnd, loopEnd - loopStart);
+            seconds = timeAt(tempoMap, beats);
+            resetMetronomeSchedule(beats);
+        }
     }
 
     lastRenderEndBeat_ = beats;

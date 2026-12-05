@@ -43,6 +43,10 @@ public:
         Display* dpy = display();
         if (!dpy) return;
 
+        // Plugin toolkits reset the process-global X error handler, so make ours
+        // active again before any plugin code runs and can raise.
+        x11::ensureErrorHandler();
+
         const int xfd = ConnectionNumber(dpy);
         pollfd fd{xfd, POLLIN, 0};
         ::poll(&fd, 1, 0);
@@ -125,7 +129,11 @@ bool ClapEditor::show() {
     if (window_) {
         XMapWindow(display_, plugParent_);
         XMapWindow(display_, window_);
-        XRaiseWindow(display_, window_);
+        x11::activateWindow(display_, window_);
+        const Window target = plugWindow_ ? plugWindow_ : window_;
+        if (x11::windowIsFocusable(display_, target)) {
+            XSetInputFocus(display_, target, RevertToParent, CurrentTime);
+        }
         XFlush(display_);
         visible_ = true;
         return true;
@@ -307,6 +315,7 @@ void ClapEditor::onXEvent(const XEvent& event) {
 void ClapEditor::sendXEmbedMessage(Window target, long message, long detail, long data1,
                                    long data2) {
     if (!display_ || !target || xEmbedAtom_ == None) return;
+    if (!x11::windowExists(display_, target)) return;
     XEvent event{};
     event.xclient.type = ClientMessage;
     event.xclient.window = target;
