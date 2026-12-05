@@ -17,13 +17,25 @@ Features:
 
 Known Limitations
 - only VST3 and Clap plugins are supported currently
+- only runs on Linux and Mac so far
 
 If you really like mxr and would like to support us here's our github sponsers link https://github.com/sponsors/wbf22
 
 
 ## Building
 
-So far we haven't got an installer yet, so you have to build
+Build from source with the helper script (it installs system dependencies on the first run):
+
+```sh
+./dev.sh setup
+./dev.sh run
+```
+
+## Installing
+
+We've included an .deb installer for linux distros that are debian based. You can download that here:
+downloads/mxr_0.1.0_amd64.deb
+
 
 ## Getting Started
 

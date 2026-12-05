@@ -120,8 +120,13 @@ A helper script wraps the common cases:
 ./dev.sh build    # configure + build
 ./dev.sh test     # build + ctest
 ./dev.sh run      # build + launch
+./dev.sh package  # Release build + CPack (.deb on Linux, .dmg on macOS)
 ./dev.sh clean    # remove build/
 ```
+
+Packaging installs the app plus its runtime assets (`main.rml`/`main.rcss` and
+the Lato fonts) and resolves them at runtime via `src/ui/AssetPaths.cpp`
+(executable-relative, source-tree fallback for dev, `MXR_ASSET_DIR` override).
 
 Configure without the UI or tests if a dependency is unavailable:
 

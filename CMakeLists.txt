@@ -4,7 +4,7 @@ cmake_minimum_required(VERSION 3.24)
 # compatibility with CMake < 3.5, which CMake 4 rejects. Allow them.
 set(CMAKE_POLICY_VERSION_MINIMUM 3.5 CACHE STRING "" FORCE)
 
-project(mxr LANGUAGES C CXX)
+project(mxr VERSION 0.1.0 LANGUAGES C CXX)
 
 # The VST3 hosting shim (module_mac.mm) is Objective-C++; enable the language
 # up front so its compile rules are available when we add that source.
@@ -213,6 +213,7 @@ if(MXR_BUILD_UI)
   add_executable(mxr
     src/main.cpp
     src/ui/App.cpp
+    src/ui/AssetPaths.cpp
     ${rmlui_SOURCE_DIR}/Backends/RmlUi_Platform_GLFW.cpp
     ${rmlui_SOURCE_DIR}/Backends/RmlUi_Renderer_GL3.cpp
     ${rmlui_SOURCE_DIR}/Backends/RmlUi_Backend_GLFW_GL3.cpp
@@ -237,4 +238,73 @@ if(MXR_BUILD_UI)
     target_compile_definitions(mxr PRIVATE MXR_HAVE_VST3=1 MXR_HAVE_CLAP=1)
     target_link_libraries(mxr PRIVATE mxr_vst3 mxr_clap)
   endif()
+
+  # --- Install rules and packaging -------------------------------------------
+  include(GNUInstallDirs)
+
+  set(_mxr_assets
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/ui/assets/main.rml
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/ui/assets/main.rcss
+    ${rmlui_SOURCE_DIR}/Samples/assets/LatoLatin-Regular.ttf
+    ${rmlui_SOURCE_DIR}/Samples/assets/LatoLatin-Bold.ttf
+  )
+
+  if(APPLE)
+    # A real .app bundle so the DMG drops a double-clickable application.
+    set_target_properties(mxr PROPERTIES
+      MACOSX_BUNDLE TRUE
+      MACOSX_BUNDLE_BUNDLE_NAME "mxr"
+      MACOSX_BUNDLE_GUI_IDENTIFIER "io.github.wbf22.mxr"
+      MACOSX_BUNDLE_BUNDLE_VERSION "${PROJECT_VERSION}"
+      MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION}"
+      MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/packaging/Info.plist.in"
+    )
+    install(TARGETS mxr BUNDLE DESTINATION . RUNTIME DESTINATION .)
+    set(_mxr_asset_dir "mxr.app/Contents/Resources")
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/packaging/mxr.icns")
+      install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/packaging/mxr.icns
+              DESTINATION "mxr.app/Contents/Resources")
+    endif()
+  else()
+    install(TARGETS mxr RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+    set(_mxr_asset_dir "${CMAKE_INSTALL_DATADIR}/mxr")
+  endif()
+
+  install(FILES ${_mxr_assets} DESTINATION ${_mxr_asset_dir})
+  install(FILES ${rmlui_SOURCE_DIR}/Samples/assets/LICENSE.txt
+          DESTINATION ${_mxr_asset_dir} RENAME Lato-LICENSE.txt)
+
+  if(UNIX AND NOT APPLE)
+    install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/packaging/mxr.desktop
+            DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
+    install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/packaging/mxr.svg
+            DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps)
+  endif()
+
+  set(CPACK_PACKAGE_NAME "mxr")
+  set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "Open source digital audio workstation")
+  set(CPACK_PACKAGE_VENDOR "mxr")
+  set(CPACK_PACKAGE_HOMEPAGE_URL "https://github.com/wbf22/mxr")
+  set(CPACK_PACKAGE_CONTACT "wbf22 <wbf22@users.noreply.github.com>")
+  set(CPACK_PACKAGE_VERSION "${PROJECT_VERSION}")
+  set(CPACK_PACKAGE_INSTALL_DIRECTORY "mxr")
+
+  if(APPLE)
+    set(CPACK_GENERATOR "DragNDrop")
+    set(CPACK_DMG_VOLUME_NAME "mxr")
+    set(CPACK_DMG_FORMAT "UDZO")
+  elseif(UNIX)
+    set(CPACK_GENERATOR "DEB")
+    set(CPACK_DEBIAN_PACKAGE_MAINTAINER "wbf22 <wbf22@users.noreply.github.com>")
+    set(CPACK_DEBIAN_PACKAGE_SECTION "sound")
+    set(CPACK_DEBIAN_PACKAGE_HOMEPAGE "https://github.com/wbf22/mxr")
+    set(CPACK_DEBIAN_FILE_NAME DEB-DEFAULT)
+    # GLFW dlopens these at runtime, so dpkg-shlibdeps can't see them; shlibdeps
+    # still contributes the directly-linked libraries (libc, libX11, ...).
+    set(CPACK_DEBIAN_PACKAGE_DEPENDS
+        "libx11-6, libxrandr2, libxi6, libxcursor1, libxinerama1, libxxf86vm1, libxrender1, libxext6, libx11-xcb1, libgl1")
+    set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS ON)
+  endif()
+
+  include(CPack)
 endif()

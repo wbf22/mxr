@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=mxr
+GenericName=Digital Audio Workstation
+Comment=Open source digital audio workstation
+Exec=mxr
+Icon=mxr
+Terminal=false
+Categories=Audio;AudioVideo;Music;
+Keywords=DAW;Audio;MIDI;Music;Recording;
+StartupNotify=true

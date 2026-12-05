@@ -51,6 +51,7 @@
 #include "engine/Engine.h"
 #include "engine/ExportAudio.h"
 #include "engine/ProjectIO.h"
+#include "ui/AssetPaths.h"
 #include "ui/FileDialog.h"
 
 #ifdef MXR_HAVE_VST3
@@ -63,8 +64,6 @@
 namespace mxr {
 namespace {
 
-constexpr const char* kAssetDir = MXR_ASSET_DIR;
-constexpr const char* kFontDir = MXR_FONT_DIR;
 constexpr double kSnapBeats = 0.25;
 
 constexpr int kPrLowNote = 24;   // C1
@@ -255,8 +254,8 @@ bool App::init() {
     if (!Rml::Initialise()) return false;
     rmlReady_ = true;
 
-    Rml::LoadFontFace(std::string(kFontDir) + "/LatoLatin-Regular.ttf");
-    Rml::LoadFontFace(std::string(kFontDir) + "/LatoLatin-Bold.ttf");
+    Rml::LoadFontFace(fontDirectory() + "/LatoLatin-Regular.ttf");
+    Rml::LoadFontFace(fontDirectory() + "/LatoLatin-Bold.ttf");
 
     context_ = Rml::CreateContext("main", Rml::Vector2i(1280, 720));
     if (!context_) return false;
@@ -432,7 +431,7 @@ bool App::init() {
 
     model_handle_ = constructor.GetModelHandle();
 
-    document_ = context_->LoadDocument(std::string(kAssetDir) + "/main.rml");
+    document_ = context_->LoadDocument(assetDirectory() + "/main.rml");
     if (!document_) return false;
 
     ruler_ = document_->GetElementById("ruler");

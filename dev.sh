@@ -7,6 +7,7 @@
 #   ./dev.sh build        configure (if needed) and build everything
 #   ./dev.sh test         build and run the unit tests
 #   ./dev.sh run          build and launch the app
+#   ./dev.sh package [gen] build a Release package (.deb; DMG on macOS)
 #   ./dev.sh clean        delete the build directory
 #   ./dev.sh configure [extra cmake args...]
 #
@@ -127,6 +128,19 @@ case "${1:-build}" in
     cmake --build "$build_dir"
     exec "$build_dir/mxr"
     ;;
+  package)
+    check_tools
+    pkg_dir="$root/build-release"
+    pkg_generator="${2:-}"
+    cmake -S "$root" -B "$pkg_dir" -G Ninja -DCMAKE_BUILD_TYPE=Release
+    cmake --build "$pkg_dir"
+    if [ -n "$pkg_generator" ]; then
+      ( cd "$pkg_dir" && cpack -G "$pkg_generator" )
+    else
+      ( cd "$pkg_dir" && cpack )
+    fi
+    echo "package written to $pkg_dir"
+    ;;
   clean)
     rm -rf "$build_dir"
     echo "removed $build_dir"
@@ -135,7 +149,7 @@ case "${1:-build}" in
     configure "${@:2}"
     ;;
   *)
-    echo "usage: $0 [setup|build|test|run|clean|configure] [cmake args...]" >&2
+    echo "usage: $0 [setup|build|test|run|package|clean|configure] [cmake args...]" >&2
     exit 2
     ;;
 esac
