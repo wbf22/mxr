@@ -46,6 +46,7 @@
 #include "core/commands/SetTimeSignatureCommand.h"
 #include "core/commands/SetTrackColorCommand.h"
 #include "core/commands/SetTrackNameCommand.h"
+#include "core/commands/SetAudioInputRouteCommand.h"
 #include "core/commands/SetTrackOutputCommand.h"
 #include "engine/Engine.h"
 #include "engine/ExportAudio.h"
@@ -295,6 +296,10 @@ bool App::init() {
         [this](Rml::DataModelHandle, Rml::Event& event, const Rml::VariantList&) {
             const Rml::String id = event.GetParameter<Rml::String>("value", "");
             engine_.selectAudioInputDevice(id);
+            routeChannelCount_ = engine_.audioInputChannelCount();
+            if (routeChannelCount_ <= 0) routeChannelCount_ = 2;
+            if (routeChannelCount_ > 64) routeChannelCount_ = 64;
+            if (routeVisible_) buildAudioRouteWindow();
         });
     constructor.BindEventCallback(
         "close_piano_roll", [this](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
@@ -397,6 +402,14 @@ bool App::init() {
             closeMix();
         });
     constructor.BindEventCallback(
+        "toggle_audio_route", [this](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
+            toggleAudioRoute();
+        });
+    constructor.BindEventCallback(
+        "close_audio_route", [this](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
+            closeAudioRoute();
+        });
+    constructor.BindEventCallback(
         "export_audio", [this](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
             openExportDialog();
         });
@@ -456,6 +469,8 @@ bool App::init() {
     keyboardKeys_ = document_->GetElementById("keyboard-keys");
     mixWindow_ = document_->GetElementById("mix-window");
     mixList_ = document_->GetElementById("mix-list");
+    routeWindow_ = document_->GetElementById("route-window");
+    routeList_ = document_->GetElementById("route-list");
     exportDialog_ = document_->GetElementById("export-dialog");
     contextMenu_ = document_->GetElementById("context-menu");
     autoWindow_ = document_->GetElementById("auto-window");
@@ -520,6 +535,7 @@ void App::shutdown() {
     slotWindow_ = swTitle_ = swChain_ = swList_ = nullptr;
     keyboardWindow_ = keyboardKeys_ = nullptr;
     mixWindow_ = mixList_ = nullptr;
+    routeWindow_ = routeList_ = nullptr;
     exportDialog_ = nullptr;
     selectedHeader_ = nullptr;
     dragElement_ = dragLane_ = highlightedLane_ = masterLane_ = faderFill_ = nullptr;
@@ -656,6 +672,7 @@ void App::frame() {
         if (pianoClip_ != 0) buildPianoRoll();
         if (slotMode_ != SlotMode::None) buildSlotWindow();
         if (mixVisible_) buildMixWindow();
+        if (routeVisible_) buildAudioRouteWindow();
         if (autoVisible_) buildAutomationPicker();
         if (autoEditClip_ != 0 && !autoPointDragging_) buildAutomationEditor();
     }
@@ -991,6 +1008,7 @@ void App::rebuildTimeline() {
     recordingWaveElements_.clear();
     recordingWaveDisplay_.clear();
     recordingWaveScale_ = 0.0f;
+    audioRecordPreviews_.clear();
     faderRefs_.clear();
     highlightedLane_ = nullptr;
     masterLane_ = nullptr;
@@ -3198,6 +3216,7 @@ void App::startRecording(TrackId track_id) {
     recordingWaveElements_.clear();
     recordingWaveDisplay_.clear();
     recordingWaveScale_ = 0.0f;
+    audioRecordPreviews_.clear();
 
     project_.transport().playing.store(true);
 
@@ -3238,14 +3257,55 @@ void App::beginRecordingCapture() {
     }
 }
 
+std::vector<std::pair<int, TrackId>> App::audioRecordPlan() const {
+    std::vector<std::pair<int, TrackId>> plan;
+    const std::vector<TrackId>& routes = project_.audioInputRoutes();
+    for (int channel = 0; channel < static_cast<int>(routes.size()); ++channel) {
+        if (routes[static_cast<std::size_t>(channel)] != 0) {
+            plan.emplace_back(channel, routes[static_cast<std::size_t>(channel)]);
+        }
+    }
+    return plan;
+}
+
 void App::ensureRecordingPreview() {
-    if (!recording_ || countInActive_ || recordingClipElement_) return;
+    if (!recording_ || countInActive_) return;
+
+    if (recordingAudio_) {
+        if (!audioRecordPreviews_.empty()) return;
+        std::vector<std::pair<int, TrackId>> plan = audioRecordPlan();
+        if (plan.empty() && recordingTrack_ != 0) plan.emplace_back(0, recordingTrack_);
+        for (const auto& entry : plan) {
+            Rml::Element* lane = laneForTrack(entry.second);
+            if (!lane) continue;
+
+            Rml::ElementPtr preview = document_->CreateElement("div");
+            preview->SetClass("clip", true);
+            preview->SetClass("recording", true);
+            Rml::Element* previewRaw = preview.get();
+
+            Rml::ElementPtr label = document_->CreateElement("span");
+            label->SetClass("clip-label", true);
+            label->SetInnerRML("REC");
+            previewRaw->AppendChild(std::move(label));
+
+            AudioRecordPreview recordPreview;
+            recordPreview.track = entry.second;
+            recordPreview.channel = entry.first;
+            recordPreview.element = previewRaw;
+            audioRecordPreviews_.push_back(std::move(recordPreview));
+            lane->AppendChild(std::move(preview));
+        }
+        return;
+    }
+
+    if (recordingClipElement_) return;
     Rml::Element* lane = laneForTrack(recordingTrack_);
     if (!lane) return;
 
     Rml::ElementPtr preview = document_->CreateElement("div");
     preview->SetClass("clip", true);
-    if (!recordingAudio_) preview->SetClass("midi", true);
+    preview->SetClass("midi", true);
     preview->SetClass("recording", true);
     Rml::Element* previewRaw = preview.get();
 
@@ -3332,6 +3392,7 @@ void App::stopRecording() {
         recordingWaveElements_.clear();
         recordingWaveDisplay_.clear();
         recordingWaveScale_ = 0.0f;
+        audioRecordPreviews_.clear();
         if (Rml::Element* button = document_->GetElementById("record:" + std::to_string(track))) {
             button->SetClass("active", false);
         }
@@ -3341,20 +3402,62 @@ void App::stopRecording() {
     if (recordingAudio_) {
         auto data = engine_.finishAudioRecording();
         const double beat = project_.transport().positionBeats.load();
+        const std::vector<std::pair<int, TrackId>> plan = audioRecordPlan();
         if (data && data->frameCount() > 0 && beat - recordingStartBeat_ >= 0.05) {
-            const std::string key = engine_.storeRecordedAudio(data);
-            Clip clip;
-            clip.type = ClipType::Audio;
-            clip.name = "Audio";
-            clip.source = key;
-            clip.startBeats = recordingStartBeat_;
-            clip.lengthBeats = std::max(0.25, beat - recordingStartBeat_);
-            const TrackId track = recordingTrack_;
-            auto command = std::make_unique<AddClipCommand>(track, clip, "Record Audio");
-            AddClipCommand* raw = command.get();
-            undo_.perform(std::move(command));
-            selectTrack(track);
-            selectedClip_ = raw->clipId();
+            const double lengthBeats = std::max(0.25, beat - recordingStartBeat_);
+            if (plan.empty()) {
+                // No channels are routed: keep the whole take on the armed track.
+                Clip clip;
+                clip.type = ClipType::Audio;
+                clip.name = "Audio";
+                clip.source = engine_.storeRecordedAudio(data);
+                clip.startBeats = recordingStartBeat_;
+                clip.lengthBeats = lengthBeats;
+                auto command =
+                    std::make_unique<AddClipCommand>(recordingTrack_, clip, "Record Audio");
+                AddClipCommand* raw = command.get();
+                undo_.perform(std::move(command));
+                selectTrack(recordingTrack_);
+                selectedClip_ = raw->clipId();
+            } else {
+                const int channels = std::max(1, data->channels);
+                const std::size_t frames = data->frameCount();
+                auto compound = std::make_unique<CompoundCommand>("Record Audio");
+                TrackId firstTrack = 0;
+                AddClipCommand* firstClip = nullptr;
+                for (const auto& entry : plan) {
+                    const int channel = entry.first;
+                    if (channel < 0 || channel >= channels) continue;
+                    auto mono = std::make_shared<AudioClipData>();
+                    mono->sampleRate = data->sampleRate;
+                    mono->channels = 1;
+                    mono->samples.resize(frames);
+                    for (std::size_t frame = 0; frame < frames; ++frame) {
+                        mono->samples[frame] =
+                            data->samples[frame * static_cast<std::size_t>(channels) +
+                                          static_cast<std::size_t>(channel)];
+                    }
+                    Clip clip;
+                    clip.type = ClipType::Audio;
+                    clip.name =
+                        plan.size() > 1 ? ("Audio " + std::to_string(channel + 1)) : "Audio";
+                    clip.source = engine_.storeRecordedAudio(std::move(mono));
+                    clip.startBeats = recordingStartBeat_;
+                    clip.lengthBeats = lengthBeats;
+                    auto command =
+                        std::make_unique<AddClipCommand>(entry.second, clip, "Record Audio");
+                    if (!firstClip) {
+                        firstClip = command.get();
+                        firstTrack = entry.second;
+                    }
+                    compound->add(std::move(command));
+                }
+                undo_.perform(std::move(compound));
+                if (firstClip) {
+                    selectTrack(firstTrack);
+                    selectedClip_ = firstClip->clipId();
+                }
+            }
         }
         if (Rml::Element* button =
                 document_->GetElementById("record:" + std::to_string(recordingTrack_))) {
@@ -3370,6 +3473,7 @@ void App::stopRecording() {
         recordingWaveElements_.clear();
         recordingWaveDisplay_.clear();
         recordingWaveScale_ = 0.0f;
+        audioRecordPreviews_.clear();
         return;
     }
 
@@ -3453,6 +3557,7 @@ void App::stopRecording() {
     recordingWaveElements_.clear();
     recordingWaveDisplay_.clear();
     recordingWaveScale_ = 0.0f;
+    audioRecordPreviews_.clear();
 }
 
 void App::pollMidiInput() {
@@ -3678,6 +3783,61 @@ void App::buildMixWindow() {
     masterOut->SetInnerRML("&gt; Audio Out");
     masterRow->AppendChild(std::move(masterOut));
     mixList_->AppendChild(std::move(masterRow));
+}
+
+void App::toggleAudioRoute() {
+    routeVisible_ = !routeVisible_;
+    if (routeVisible_) {
+        routeChannelCount_ = engine_.audioInputChannelCount();
+        if (routeChannelCount_ <= 0) routeChannelCount_ = 2;
+        if (routeChannelCount_ > 64) routeChannelCount_ = 64;
+    }
+    if (routeWindow_) routeWindow_->SetClass("hidden", !routeVisible_);
+    if (routeVisible_) buildAudioRouteWindow();
+}
+
+void App::closeAudioRoute() {
+    routeVisible_ = false;
+    if (routeWindow_) routeWindow_->SetClass("hidden", true);
+}
+
+void App::buildAudioRouteWindow() {
+    if (!routeList_) return;
+    routeList_->SetInnerRML("");
+
+    const int channels = std::clamp(routeChannelCount_, 1, 64);
+
+    for (int channel = 0; channel < channels; ++channel) {
+        Rml::ElementPtr row = document_->CreateElement("div");
+        row->SetClass("route-row", true);
+
+        Rml::ElementPtr label = document_->CreateElement("span");
+        label->SetClass("route-channel", true);
+        label->SetInnerRML("Input " + std::to_string(channel + 1));
+        row->AppendChild(std::move(label));
+
+        Rml::ElementPtr select = document_->CreateElement("select");
+        select->SetClass("route-out", true);
+        select->SetId("route:" + std::to_string(channel));
+        select->AddEventListener("change", this);
+
+        const TrackId current = project_.audioInputRoute(channel);
+        int selected = 0;
+        int index = 0;
+        if (auto* combo = rmlui_dynamic_cast<Rml::ElementFormControlSelect*>(select.get())) {
+            combo->Add("None", "0");
+            ++index;
+            for (const Track& track : project_.tracks()) {
+                combo->Add(track.name, std::to_string(track.id));
+                if (track.id == current) selected = index;
+                ++index;
+            }
+            combo->SetSelection(selected);
+        }
+
+        row->AppendChild(std::move(select));
+        routeList_->AppendChild(std::move(row));
+    }
 }
 
 void App::autoTargetRange(const AutomationClip& clip, float& min_value, float& max_value) const {
@@ -4358,57 +4518,60 @@ const std::vector<float>& App::peaksForSource(const std::string& source) {
 }
 
 void App::updateRecordingPreview() {
-    if (!recording_ || !recordingClipElement_) return;
+    if (!recording_) return;
     const double position =
         std::clamp(project_.transport().positionBeats.load(), 0.0, timelineBeats_);
     const double length = std::max(0.1, position - recordingStartBeat_);
-    recordingClipElement_->SetProperty("left", px(beatToX(recordingStartBeat_)));
-    recordingClipElement_->SetProperty(
-        "width", px(beatToX(recordingStartBeat_ + length) - beatToX(recordingStartBeat_)));
 
     if (recordingAudio_) {
-        const std::vector<float>& peaks = engine_.recordingPeaks();
-        if (!peaks.empty()) {
+        const double stepBase =
+            beatToX(recordingStartBeat_ + length) - beatToX(recordingStartBeat_);
+        const double sampleRate = engine_.recordingSampleRate();
+        for (AudioRecordPreview& preview : audioRecordPreviews_) {
+            if (!preview.element) continue;
+            preview.element->SetProperty("left", px(beatToX(recordingStartBeat_)));
+            preview.element->SetProperty("width", px(stepBase));
+
+            const std::vector<float>& peaks = engine_.recordingPeaks(preview.channel);
+            if (peaks.empty()) continue;
+
             // Group (max-pool) buckets only to bound the element count; bar
             // positions otherwise stay fixed in time as the take grows.
             constexpr std::size_t kMaxBars = 800;
             const std::size_t group =
                 std::max<std::size_t>(1, (peaks.size() + kMaxBars - 1) / kMaxBars);
             const std::size_t bars = (peaks.size() + group - 1) / group;
-            recordingWaveDisplay_.assign(bars, 0.0f);
+            preview.display.assign(bars, 0.0f);
             for (std::size_t i = 0; i < peaks.size(); ++i) {
-                float& bucket = recordingWaveDisplay_[i / group];
+                float& bucket = preview.display[i / group];
                 bucket = std::max(bucket, peaks[i]);
             }
 
-            for (float peak : recordingWaveDisplay_) {
-                recordingWaveScale_ = std::max(recordingWaveScale_, peak);
-            }
-            const double scale = recordingWaveScale_ > 1e-4f ? recordingWaveScale_ : 1.0f;
+            for (float peak : preview.display) preview.scale = std::max(preview.scale, peak);
+            const double scale = preview.scale > 1e-4f ? preview.scale : 1.0f;
 
-            while (recordingWaveElements_.size() < recordingWaveDisplay_.size()) {
+            while (preview.bars.size() < preview.display.size()) {
                 Rml::ElementPtr bar = document_->CreateElement("div");
                 bar->SetClass("clip-wave", true);
                 Rml::Element* raw = bar.get();
-                recordingClipElement_->AppendChild(std::move(bar));
-                recordingWaveElements_.push_back(raw);
+                preview.element->AppendChild(std::move(bar));
+                preview.bars.push_back(raw);
             }
 
-            for (std::size_t i = recordingWaveDisplay_.size(); i < recordingWaveElements_.size(); ++i) {
-                if (recordingWaveElements_[i]) recordingWaveElements_[i]->SetProperty("display", "none");
+            for (std::size_t i = preview.display.size(); i < preview.bars.size(); ++i) {
+                if (preview.bars[i]) preview.bars[i]->SetProperty("display", "none");
             }
 
-            const double sampleRate = engine_.recordingSampleRate();
             const double stepPx =
                 sampleRate > 0.0
                     ? static_cast<double>(engine_.recordingPeakWindow()) / sampleRate *
                           pixelsPerSecond_ * static_cast<double>(group)
                     : 0.0;
-            for (std::size_t i = 0; i < recordingWaveDisplay_.size(); ++i) {
-                Rml::Element* bar = recordingWaveElements_[i];
+            for (std::size_t i = 0; i < preview.display.size(); ++i) {
+                Rml::Element* bar = preview.bars[i];
                 if (!bar) continue;
                 const double amplitude =
-                    std::clamp(static_cast<double>(recordingWaveDisplay_[i]) / scale, 0.0, 1.0);
+                    std::clamp(static_cast<double>(preview.display[i]) / scale, 0.0, 1.0);
                 bar->SetProperty("display", "block");
                 bar->SetProperty("left", px(static_cast<double>(i) * stepPx));
                 bar->SetProperty("width", px(std::max(1.0, stepPx)));
@@ -4416,9 +4579,15 @@ void App::updateRecordingPreview() {
                 bar->SetProperty("height", pct(amplitude * 100.0));
             }
         }
+        return;
     }
 
-    if (!recordingAudio_ && !recordingPitch_.empty()) {
+    if (!recordingClipElement_) return;
+    recordingClipElement_->SetProperty("left", px(beatToX(recordingStartBeat_)));
+    recordingClipElement_->SetProperty(
+        "width", px(beatToX(recordingStartBeat_ + length) - beatToX(recordingStartBeat_)));
+
+    if (!recordingPitch_.empty()) {
         ensureRecordingAutomationRow();
         if (recordingAutoStrip_) {
             const double baseX = beatToX(recordingStartBeat_);
@@ -4684,6 +4853,20 @@ void App::ProcessEvent(Rml::Event& event) {
                 const Track* track = project_.findTrack(trackId);
                 if (track && track->output != dest && project_.canRoute(trackId, dest)) {
                     undo_.perform(std::make_unique<SetTrackOutputCommand>(trackId, dest));
+                }
+            } catch (...) {
+            }
+            event.StopPropagation();
+        } else if (id.rfind("route:", 0) == 0) {
+            try {
+                const int channel = std::stoi(id.substr(6));
+                Rml::ElementFormControl* control =
+                    rmlui_dynamic_cast<Rml::ElementFormControl*>(element);
+                const std::string value = control ? control->GetValue() : std::string("0");
+                const TrackId track = value.empty() ? 0 : std::stoull(value);
+                if (project_.audioInputRoute(channel) != track) {
+                    undo_.perform(
+                        std::make_unique<SetAudioInputRouteCommand>(channel, track));
                 }
             } catch (...) {
             }

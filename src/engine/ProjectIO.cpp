@@ -307,6 +307,23 @@ bool saveProject(const Project& project, const Engine& engine, const std::string
             out << "timesig," << num(ts.positionBeats) << "," << ts.numerator << ","
                 << ts.denominator << "\n";
         }
+        // Audio input routes are stored as the destination's 1-based track
+        // folder index so they survive id reassignment on load.
+        for (int channel = 0; channel < static_cast<int>(project.audioInputRoutes().size());
+             ++channel) {
+            const TrackId track = project.audioInputRoute(channel);
+            if (track == 0) continue;
+            int index = 1;
+            int found = 0;
+            for (const Track& other : project.tracks()) {
+                if (other.id == track) {
+                    found = index;
+                    break;
+                }
+                ++index;
+            }
+            if (found > 0) out << "audioroute," << channel << "," << found << "\n";
+        }
     }
 
     int index = 1;
@@ -359,9 +376,12 @@ bool loadProject(Project& project, Engine& engine, const std::string& directory,
     double tempo = 120.0;
     std::vector<TempoChange> tempoChanges;
     std::vector<TimeSignature> timeSignatures;
+    std::vector<std::pair<int, int>> pendingAudioRoutes;
     for (const auto& row : readCsv(fs::path(directory) / "project_settings.csv")) {
         if (row.size() >= 2 && row[0] == "tempo") {
             tempo = toDouble(row, 1, tempo);
+        } else if (row.size() >= 3 && row[0] == "audioroute") {
+            pendingAudioRoutes.emplace_back(toInt(row, 1, -1), toInt(row, 2, 0));
         } else if (row.size() >= 3 && row[0] == "bpmmap") {
             TempoChange change;
             change.positionBeats = toDouble(row, 1, 0.0);
@@ -513,6 +533,13 @@ bool loadProject(Project& project, Engine& engine, const std::string& directory,
         const int index = entry.second;
         if (index <= 0 || index > static_cast<int>(loadedTrackIds.size())) continue;
         project.setTrackOutput(entry.first, loadedTrackIds[static_cast<std::size_t>(index - 1)]);
+    }
+
+    for (const auto& entry : pendingAudioRoutes) {
+        const int channel = entry.first;
+        const int index = entry.second;
+        if (channel < 0 || index <= 0 || index > static_cast<int>(loadedTrackIds.size())) continue;
+        project.setAudioInputRoute(channel, loadedTrackIds[static_cast<std::size_t>(index - 1)]);
     }
 
     // Instances must exist before their saved state can be applied.

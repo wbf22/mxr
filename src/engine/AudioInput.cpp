@@ -56,7 +56,39 @@ std::vector<AudioDeviceInfo> AudioInput::listDevices() {
     return result;
 }
 
-bool AudioInput::start(Callback callback, const std::string& deviceId, double sampleRate) {
+int AudioInput::channelCount(const std::string& deviceId) {
+    if (!impl_->contextReady) {
+        if (ma_context_init(nullptr, 0, nullptr, &impl_->context) != MA_SUCCESS) return 0;
+        impl_->contextReady = true;
+    }
+    if (impl_->captureDevices.empty()) listDevices();
+    if (impl_->captureDevices.empty()) return 0;
+
+    std::size_t index = 0;
+    if (!deviceId.empty()) {
+        try {
+            index = static_cast<std::size_t>(std::stoull(deviceId));
+        } catch (...) {
+            return 0;
+        }
+    }
+    if (index >= impl_->captureDevices.size()) return 0;
+
+    ma_device_info info{};
+    if (ma_context_get_device_info(&impl_->context, ma_device_type_capture,
+                                   &impl_->captureDevices[index].id, &info) != MA_SUCCESS) {
+        return 0;
+    }
+    int channels = 0;
+    for (ma_uint32 i = 0; i < info.nativeDataFormatCount; ++i) {
+        const int count = static_cast<int>(info.nativeDataFormats[i].channels);
+        if (count > channels) channels = count;
+    }
+    return channels;
+}
+
+bool AudioInput::start(Callback callback, const std::string& deviceId, double sampleRate,
+                       int channels) {
     stop();
     impl_->callback = std::move(callback);
 
@@ -79,7 +111,7 @@ bool AudioInput::start(Callback callback, const std::string& deviceId, double sa
 
     ma_device_config config = ma_device_config_init(ma_device_type_capture);
     config.capture.format = ma_format_f32;
-    config.capture.channels = 1;
+    config.capture.channels = channels > 0 ? static_cast<ma_uint32>(channels) : 1;
     config.capture.pDeviceID = deviceID;
     config.sampleRate = static_cast<ma_uint32>(sampleRate > 0.0 ? sampleRate : 48000.0);
     config.dataCallback = &AudioInput::dataCallback;

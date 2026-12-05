@@ -130,6 +130,30 @@ bool Project::canRoute(TrackId from, TrackId to) const {
     return true;
 }
 
+TrackId Project::audioInputRoute(int channel) const {
+    if (channel < 0 || channel >= static_cast<int>(audioInputRoutes_.size())) return 0;
+    return audioInputRoutes_[static_cast<std::size_t>(channel)];
+}
+
+bool Project::setAudioInputRoute(int channel, TrackId track) {
+    if (channel < 0) return false;
+    if (track == kMasterTrackId || (track != 0 && !findTrack(track))) return false;
+    const std::size_t index = static_cast<std::size_t>(channel);
+    if (index >= audioInputRoutes_.size()) audioInputRoutes_.resize(index + 1, 0);
+    if (audioInputRoutes_[index] == track) return false;
+    audioInputRoutes_[index] = track;
+    markChanged();
+    return true;
+}
+
+void Project::resetAudioInputRoutes(std::vector<TrackId> routes) {
+    for (TrackId& track : routes) {
+        if (track == kMasterTrackId || (track != 0 && !findTrack(track))) track = 0;
+    }
+    audioInputRoutes_ = std::move(routes);
+    markChanged();
+}
+
 void Project::clear() {
     tracks_.clear();
     params_.clear();
@@ -138,6 +162,7 @@ void Project::clear() {
     transport_.positionBeats.store(0.0);
     timeSignatures_ = {{0.0, 4, 4}};
     tempoChanges_ = {{0.0, 120.0}};
+    audioInputRoutes_.clear();
     markChanged();
 }
 
@@ -329,6 +354,10 @@ bool Project::removeTrack(TrackId id) {
     auto it = std::find_if(tracks_.begin(), tracks_.end(), [id](const Track& t) { return t.id == id; });
     if (it == tracks_.end()) return false;
     tracks_.erase(it);
+    // Drop any input routes pointing at the deleted track.
+    for (TrackId& route : audioInputRoutes_) {
+        if (route == id) route = 0;
+    }
     markChanged();
     return true;
 }

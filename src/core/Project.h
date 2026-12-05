@@ -105,6 +105,16 @@ public:
     // already feed (directly or transitively) into `from`.
     bool canRoute(TrackId from, TrackId to) const;
 
+    // Audio input routing: maps a physical capture channel (0-based) to the
+    // track that records it when armed for audio. A value of 0 means unmapped.
+    const std::vector<TrackId>& audioInputRoutes() const { return audioInputRoutes_; }
+    // The track mapped to `channel`, or 0 when none.
+    TrackId audioInputRoute(int channel) const;
+    // Maps `channel` to `track` (0 clears it). Returns false if `track` is not a
+    // real track or the entry already has that value.
+    bool setAudioInputRoute(int channel, TrackId track);
+    void resetAudioInputRoutes(std::vector<TrackId> routes);
+
     // Removes all tracks/parameters and resets transport. Used when loading.
     void clear();
 
@@ -153,6 +163,7 @@ private:
     Track master_;
     std::vector<TimeSignature> timeSignatures_ = {{0.0, 4, 4}};
     std::vector<TempoChange> tempoChanges_ = {{0.0, 120.0}};
+    std::vector<TrackId> audioInputRoutes_;
     std::uint64_t nextId_ = 1;
     std::uint64_t revision_ = 1;
 };

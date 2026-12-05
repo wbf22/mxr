@@ -11,12 +11,12 @@ Features:
 - duplicate, edit, copy, audio and midi clips
 - plugin chains per track
 - metronome and count in
-- track routing
+- track routing (route track outputs to buses)
+- multi channel audio routing
 - color tracks
 
 Known Limitations
 - only VST3 and Clap plugins are supported currently
-- no recording midi or audio from multiple sources at the same time
 
 If you really like mxr and would like to support us here's our github sponsers link https://github.com/sponsors/wbf22
 

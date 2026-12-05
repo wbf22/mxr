@@ -37,10 +37,14 @@ public:
     // to call on the control thread.
     std::vector<AudioDeviceInfo> listDevices();
 
+    // Native capture channel count of `deviceId` (from listDevices; empty
+    // selects the default). Returns 0 when it cannot be determined.
+    int channelCount(const std::string& deviceId);
+
     // Opens `deviceId` (from listDevices; empty selects the default device) at
-    // `sampleRate` and forwards interleaved frames to `callback`. Returns false
-    // when no device could be opened.
-    bool start(Callback callback, const std::string& deviceId, double sampleRate);
+    // `sampleRate` with `channels` interleaved channels and forwards frames to
+    // `callback`. Returns false when no device could be opened.
+    bool start(Callback callback, const std::string& deviceId, double sampleRate, int channels = 1);
     void stop();
 
     // The id of the currently open device, or empty when none.

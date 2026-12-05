@@ -175,10 +175,15 @@ public:
     std::shared_ptr<const AudioClipData> finishAudioRecording();
     bool isAudioRecording() const { return recordingAudio_; }
 
-    // Live amplitude envelope of the in-progress recording: one entry per
-    // `recordingPeakWindow` frames, appended incrementally by
+    // Native channel count of the selected audio input device (0 if unknown).
+    int audioInputChannelCount() { return audioInput_.channelCount(audioInputDeviceId_); }
+
+    // Live amplitude envelope of the in-progress recording, per capture channel:
+    // one entry per `recordingPeakWindow` frames, appended incrementally by
     // `pollAudioRecording` on the control thread. Empty when not recording.
-    const std::vector<float>& recordingPeaks() const { return audioRecordPeaks_; }
+    const std::vector<float>& recordingPeaks(int channel) const;
+    // Number of capture channels in the in-progress recording.
+    int recordingChannelCount() const { return audioRecordChannels_; }
     std::size_t recordingPeakWindow() const { return kWaveformWindow; }
     double recordingSampleRate() const { return audioRecordSampleRate_; }
 
@@ -273,10 +278,10 @@ private:
     int audioRecordChannels_ = 2;
     std::unique_ptr<SpscQueue<float, (1u << 18)>> audioRecordQueue_;
     std::vector<float> audioRecordData_;
-    std::vector<float> audioRecordPeaks_;
+    std::vector<std::vector<float>> audioRecordPeaks_;
     std::size_t audioRecordPeakScanned_ = 0;
     std::size_t audioRecordPartialCount_ = 0;
-    float audioRecordPartialPeak_ = 0.0f;
+    std::vector<float> audioRecordPartialPeak_;
     std::uint64_t recordAssetCounter_ = 0;
 
     std::vector<float> scratch_[kScratchChannels];

@@ -164,6 +164,7 @@ private:
     void ensureRecordingAutomationRow();
     void stopRecording();
     void beginRecordingCapture();
+    std::vector<std::pair<int, TrackId>> audioRecordPlan() const;
     void pollMidiInput();
     void recordMidiEvent(const MidiEvent& event);
     void updateRecordingPreview();
@@ -177,6 +178,9 @@ private:
     void buildMixWindow();
     void toggleMix();
     void closeMix();
+    void buildAudioRouteWindow();
+    void toggleAudioRoute();
+    void closeAudioRoute();
     void buildClipContent(Rml::Element* content, const Clip& clip);
     void appendWaveform(Rml::Element* clip_element, const Clip& clip);
     const std::vector<float>& peaksForSource(const std::string& source);
@@ -375,6 +379,17 @@ private:
     std::vector<float> recordingWaveDisplay_;
     float recordingWaveScale_ = 0.0f;
 
+    // One live preview per recorded audio channel, each on its routed track.
+    struct AudioRecordPreview {
+        TrackId track = 0;
+        int channel = 0;
+        Rml::Element* element = nullptr;
+        std::vector<Rml::Element*> bars;
+        std::vector<float> display;
+        float scale = 0.0f;
+    };
+    std::vector<AudioRecordPreview> audioRecordPreviews_;
+
     Rml::ElementFormControlSelect* tsNumSelect_ = nullptr;
     Rml::ElementFormControlSelect* tsDenSelect_ = nullptr;
     Rml::ElementFormControl* tempoInput_ = nullptr;
@@ -406,6 +421,10 @@ private:
     Rml::Element* mixWindow_ = nullptr;
     Rml::Element* mixList_ = nullptr;
     bool mixVisible_ = false;
+    Rml::Element* routeWindow_ = nullptr;
+    Rml::Element* routeList_ = nullptr;
+    bool routeVisible_ = false;
+    int routeChannelCount_ = 2;
 
     // Automation target picker dialog.
     Rml::Element* autoWindow_ = nullptr;

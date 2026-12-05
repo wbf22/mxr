@@ -31,6 +31,7 @@
 #include "core/commands/SetTimeSignatureCommand.h"
 #include "core/commands/SetTrackColorCommand.h"
 #include "core/commands/SetTrackNameCommand.h"
+#include "core/commands/SetAudioInputRouteCommand.h"
 #include "core/commands/SetTrackOutputCommand.h"
 #include "engine/AudioAsset.h"
 
@@ -614,6 +615,54 @@ TEST_CASE("routing a track output is undoable") {
 
     undo.redo();
     CHECK(project.findTrack(track1)->output == track2);
+}
+
+TEST_CASE("audio input routes map channels to tracks and are undoable") {
+    Project project;
+    const TrackId track1 = project.tracks().front().id;
+    const TrackId track2 = project.addTrack("Track 2");
+
+    CHECK(project.audioInputRoute(0) == 0);
+    CHECK(project.audioInputRoutes().empty());
+
+    UndoStack undo(project);
+    undo.perform(std::make_unique<SetAudioInputRouteCommand>(0, track1));
+    undo.perform(std::make_unique<SetAudioInputRouteCommand>(1, track2));
+    CHECK(project.audioInputRoute(0) == track1);
+    CHECK(project.audioInputRoute(1) == track2);
+
+    undo.undo();
+    CHECK(project.audioInputRoute(1) == 0);
+    CHECK(project.audioInputRoute(0) == track1);
+
+    undo.redo();
+    CHECK(project.audioInputRoute(1) == track2);
+
+    // Clearing a channel and rejecting unknown tracks.
+    CHECK(project.setAudioInputRoute(1, 0));
+    CHECK(project.audioInputRoute(1) == 0);
+    CHECK_FALSE(project.setAudioInputRoute(2, project.allocId()));
+    CHECK(project.audioInputRoute(2) == 0);
+}
+
+TEST_CASE("removing a track clears its audio input routes") {
+    Project project;
+    const TrackId track1 = project.tracks().front().id;
+    const TrackId track2 = project.addTrack("Track 2");
+    project.setAudioInputRoute(0, track1);
+    project.setAudioInputRoute(1, track2);
+
+    UndoStack undo(project);
+    undo.perform(std::make_unique<RemoveTrackCommand>(track2));
+    CHECK(project.audioInputRoute(1) == 0);
+    CHECK(project.audioInputRoute(0) == track1);
+
+    undo.undo();
+    CHECK(project.audioInputRoute(1) == track2);
+    CHECK(project.audioInputRoute(0) == track1);
+
+    undo.redo();
+    CHECK(project.audioInputRoute(1) == 0);
 }
 
 TEST_CASE("routing rejects self and feedback cycles") {
