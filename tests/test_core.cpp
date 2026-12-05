@@ -884,7 +884,7 @@ TEST_CASE("automation evaluation interpolates and clamps") {
     CHECK(evaluateAutomation(points, 2.0) == doctest::Approx(0.5f));
     CHECK(evaluateAutomation(points, 4.0) == doctest::Approx(0.0f));
     CHECK(evaluateAutomation(points, 9.0) == doctest::Approx(0.0f));
-    CHECK(evaluateAutomation({}, 3.0, 0.25f) == doctest::Approx(0.25f));
+    CHECK(evaluateAutomation(std::vector<AutomationPoint>{}, 3.0, 0.25f) == doctest::Approx(0.25f));
 }
 
 TEST_CASE("normalizeAutomationPoints sorts and dedupes beats") {

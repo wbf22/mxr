@@ -78,4 +78,18 @@ inline float evaluateAutomation(const std::vector<AutomationPoint>& points, doub
     return static_cast<float>(a.value + (b.value - a.value) * t);
 }
 
+// Evaluates the last clip whose range covers `beat` (so a later clip overwrites
+// an earlier one in the overlap), and `fallback` when no clip does.
+inline float evaluateAutomation(const std::vector<AutomationClip>& clips, double beat,
+                                float fallback = 0.0f) {
+    const AutomationClip* active = nullptr;
+    for (const AutomationClip& clip : clips) {
+        if (beat >= clip.startBeats - 1e-9 && beat <= clip.startBeats + clip.lengthBeats + 1e-9) {
+            active = &clip;
+        }
+    }
+    if (!active) return fallback;
+    return evaluateAutomation(active->points, beat, fallback);
+}
+
 } // namespace mxr

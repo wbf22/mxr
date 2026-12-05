@@ -292,8 +292,11 @@ void Engine::renderInstrumentMidi(const RenderTrack& track, const std::vector<Te
     const double segmentEndSeconds = segmentStartSeconds + frames / sampleRate_;
 
     // Pitch-bend automation is emitted at a fixed control rate so ramps stay
-    // smooth while still capping the event count per block.
-    if (!track.pitchAutomation.empty()) {
+    // smooth while still capping the event count per block. While this track is
+    // being recorded, its timeline automation is muted so the live wheel wins.
+    const bool recordingThisTrack =
+        track.id == recordingTrack_.load(std::memory_order_relaxed);
+    if (!track.pitchAutomation.empty() && !recordingThisTrack) {
         constexpr int kBendStep = 64;
         for (int offset = 0; offset < frames && count + 1 < kMaxEvents; offset += kBendStep) {
             const double seconds = segmentStartSeconds + offset / sampleRate_;
@@ -844,9 +847,9 @@ void Engine::rebuildPlan(const Project& project) {
         for (const AutomationClip& lane : track.automation) {
             if (lane.points.empty()) continue;
             if (lane.target == AutomationTarget::Param && lane.param == track.volumeParam) {
-                renderTrack->gainAutomation = lane.points;
+                renderTrack->gainAutomation.push_back(lane);
             } else if (lane.target == AutomationTarget::PitchBend) {
-                renderTrack->pitchAutomation = lane.points;
+                renderTrack->pitchAutomation.push_back(lane);
             }
         }
 

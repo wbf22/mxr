@@ -67,6 +67,7 @@ private:
         MidiResizeRight,
         AutoResizeLeft,
         AutoResizeRight,
+        AutoMove,
         AutoPoint,
         SelectBox,
         TimelineSelect,
@@ -138,6 +139,7 @@ private:
     void toggleRecord(TrackId track_id);
     void startRecording(TrackId track_id);
     void ensureRecordingPreview();
+    void ensureRecordingAutomationRow();
     void stopRecording();
     void beginRecordingCapture();
     void pollMidiInput();
@@ -174,11 +176,18 @@ private:
     void beginAutomationResize(Rml::Element* element, float mouse_x, int edge);
     void updateAutomationResize(float mouse_x);
     void endAutomationResize();
+    void beginAutomationMove(Rml::Element* element, float mouse_x);
+    void updateAutomationMove(float mouse_x);
+    void endAutomationMove();
+    void selectAutomation(TrackId track_id, AutomationClipId clip_id);
+    void removeSelectedAutomation();
+    void duplicateSelectedAutomation();
     void renderAutomationCurve(Rml::Element* container, const AutomationClip& clip,
                                double pixels_per_beat, double height, float min_value,
                                float max_value);
     void autoTargetRange(const AutomationClip& clip, float& min_value, float& max_value) const;
-    Rml::ElementPtr buildAutomationRow(const Track& track, const AutomationClip& clip);
+    Rml::ElementPtr buildAutomationRow(const Track& track);
+    void appendAutomationStrip(Rml::Element* row, const Track& track, const AutomationClip& clip);
 
     void openExportDialog();
     void closeExportDialog();
@@ -307,6 +316,8 @@ private:
     std::uint64_t lastRevision_ = 0;
     TrackId selectedTrack_ = 0;
     ClipId selectedClip_ = 0;
+    TrackId selectedAutoTrack_ = 0;
+    AutomationClipId selectedAutoClip_ = 0;
     std::set<ClipId> selectedClips_;
     // Keys currently held, used to suppress auto-repeat of global shortcuts.
     std::set<int> keysDown_;
@@ -334,6 +345,9 @@ private:
     std::map<int, std::pair<double, float>> activeNotes_;
     std::map<int, Rml::Element*> recordingActiveElements_;
     Rml::Element* recordingClipElement_ = nullptr;
+    Rml::Element* recordingAutoRow_ = nullptr;
+    Rml::Element* recordingAutoStrip_ = nullptr;
+    std::size_t recordingPitchDrawn_ = 0;
     std::vector<Rml::Element*> recordingWaveElements_;
     std::vector<float> recordingWaveDisplay_;
     float recordingWaveScale_ = 0.0f;
@@ -399,6 +413,13 @@ private:
     Rml::Element* autoResizeElement_ = nullptr;
     AutomationClip autoResizeOriginal_;
     AutomationClip autoResizePending_;
+
+    TrackId autoMoveTrack_ = 0;
+    AutomationClipId autoMoveClip_ = 0;
+    Rml::Element* autoMoveElement_ = nullptr;
+    AutomationClip autoMoveOriginal_;
+    AutomationClip autoMovePending_;
+    double autoMoveGrabBeats_ = 0.0;
 
     std::vector<Rml::Element*> autoRowElements_;
 

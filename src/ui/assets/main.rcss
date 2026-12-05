@@ -1170,20 +1170,6 @@ scrollbarcorner {
 	background: #25344f;
 }
 
-.auto-bar {
-	position: absolute;
-	width: 2dp;
-	background: rgba(138, 180, 255, 0.45);
-}
-
-.auto-mid {
-	position: absolute;
-	left: 0;
-	right: 0;
-	height: 1dp;
-	background: #2a3048;
-}
-
 .auto-handle {
 	position: absolute;
 	top: 0;
@@ -1366,4 +1352,18 @@ scrollbarcorner {
 	background: #8ab4ff;
 	transform-origin: 0 50%;
 	z-index: 2;
+}
+
+.auto-seg {
+	position: absolute;
+	height: 2dp;
+	background: #ff9de2;
+	transform-origin: 0 50%;
+	z-index: 3;
+	pointer-events: none;
+}
+
+.auto-clip.recording {
+	border-color: #e74c3c;
+	background: #3a1f2a;
 }

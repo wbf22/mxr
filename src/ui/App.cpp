@@ -594,7 +594,11 @@ bool App::keyDownCallback(Rml::Context* /*context*/, Rml::Input::KeyIdentifier k
     }
     if (shift && key == Rml::Input::KI_D) {
         if (!alreadyDown) {
-            self->duplicateSelectedClips();
+            if (self->selectedAutoClip_ != 0 && self->selectedClips_.empty()) {
+                self->duplicateSelectedAutomation();
+            } else {
+                self->duplicateSelectedClips();
+            }
             claim();
         }
         return false;
@@ -603,6 +607,8 @@ bool App::keyDownCallback(Rml::Context* /*context*/, Rml::Input::KeyIdentifier k
         if (!alreadyDown) {
             if (!self->selectedNotes_.empty() && self->pianoClip_ != 0) {
                 self->deleteSelectedNotes();
+            } else if (self->selectedAutoClip_ != 0 && self->selectedClips_.empty()) {
+                self->removeSelectedAutomation();
             } else {
                 self->removeSelectedClip();
             }
@@ -708,6 +714,7 @@ void App::frame() {
     updateRecordingPreview();
 
     engine_.setArmedTrack(recording_ ? recordingTrack_ : selectedTrack_);
+    engine_.setRecordingTrack(recording_ && !recordingAudio_ ? recordingTrack_ : 0);
     engine_.syncTrackGains(project_);
     syncTrackHeaders();
     updatePlayhead();
@@ -967,6 +974,9 @@ void App::rebuildTimeline() {
     laneViewports_.clear();
     autoRowElements_.clear();
     recordingClipElement_ = nullptr;
+    recordingAutoRow_ = nullptr;
+    recordingAutoStrip_ = nullptr;
+    recordingPitchDrawn_ = 0;
     recordingActiveElements_.clear();
     recordingWaveElements_.clear();
     recordingWaveDisplay_.clear();
@@ -1077,8 +1087,36 @@ void App::rebuildTimeline() {
         }
 
         lane->AppendChild(std::move(laneContent));
-        for (const AutomationClip& autoClip : track.automation) {
-            lane->AppendChild(buildAutomationRow(track, autoClip));
+        // One row per target; clips sharing a target (e.g. duplicates) share a
+        // row and sit side by side in time.
+        {
+            std::vector<std::vector<const AutomationClip*>> groups;
+            for (const AutomationClip& laneClip : track.automation) {
+                std::vector<const AutomationClip*>* found = nullptr;
+                for (std::vector<const AutomationClip*>& group : groups) {
+                    const AutomationClip& head = *group.front();
+                    if (head.target == laneClip.target && head.param == laneClip.param &&
+                        head.channel == laneClip.channel) {
+                        found = &group;
+                        break;
+                    }
+                }
+                if (found) {
+                    found->push_back(&laneClip);
+                } else {
+                    groups.push_back({&laneClip});
+                }
+            }
+            for (std::vector<const AutomationClip*>& group : groups) {
+                Rml::ElementPtr autoRow = buildAutomationRow(track);
+                autoRow->SetId("autorow:" + std::to_string(track.id) + ":" +
+                               (group.front()->target == AutomationTarget::PitchBend ? "pitch"
+                                                                                     : "param"));
+                for (const AutomationClip* laneClip : group) {
+                    appendAutomationStrip(autoRow.get(), track, *laneClip);
+                }
+                lane->AppendChild(std::move(autoRow));
+            }
         }
         row->AppendChild(std::move(lane));
         rows_->AppendChild(std::move(row));
@@ -2420,6 +2458,15 @@ void App::refreshClipSelection() {
             if (element) element->SetClass("selected", isClipSelected(track.id, clip.id));
         }
     }
+    // Selecting a clip takes focus away from any selected automation strip.
+    if (!currentClipSelection().empty() && selectedAutoClip_ != 0) {
+        if (Rml::Element* element =
+                document_->GetElementById(makeAutomationId(selectedAutoTrack_, selectedAutoClip_))) {
+            element->SetClass("selected", false);
+        }
+        selectedAutoTrack_ = 0;
+        selectedAutoClip_ = 0;
+    }
 }
 
 void App::beginTimelineSelect(float mouse_x, float mouse_y) {
@@ -3000,6 +3047,43 @@ void App::ensureRecordingPreview() {
     lane->AppendChild(std::move(preview));
 }
 
+void App::ensureRecordingAutomationRow() {
+    if (recordingAutoStrip_) return;
+    const Track* track = project_.findTrack(recordingTrack_);
+    Rml::Element* laneContent = laneForTrack(recordingTrack_);
+    if (!track || !laneContent) return;
+    Rml::Element* lane = laneContent->GetParentNode();
+    if (!lane) return;
+
+    // Reuse the existing Pitch Bend row if the track already has one, so the
+    // take lands on the same line as previous pitch recordings.
+    const std::string rowId = "autorow:" + std::to_string(recordingTrack_) + ":pitch";
+    Rml::Element* rowRaw = document_->GetElementById(rowId);
+    if (!rowRaw) {
+        Rml::ElementPtr row = buildAutomationRow(*track);
+        row->SetId(rowId);
+        rowRaw = row.get();
+        lane->AppendChild(std::move(row));
+    }
+
+    Rml::ElementPtr strip = document_->CreateElement("div");
+    strip->SetClass("auto-clip", true);
+    strip->SetClass("recording", true);
+    strip->SetProperty("left", px(beatToX(recordingStartBeat_)));
+    strip->SetProperty("width", px(1.0));
+    Rml::Element* stripRaw = strip.get();
+
+    Rml::ElementPtr label = document_->CreateElement("span");
+    label->SetClass("auto-label", true);
+    label->SetInnerRML("Pitch Bend");
+    stripRaw->AppendChild(std::move(label));
+
+    rowRaw->AppendChild(std::move(strip));
+    recordingAutoRow_ = rowRaw;
+    recordingAutoStrip_ = stripRaw;
+    recordingPitchDrawn_ = 0;
+}
+
 Rml::Element* App::appendRecordingNote(int pitch, double start_beat, double length_beats) {
     if (!recordingClipElement_) return nullptr;
 
@@ -3031,6 +3115,9 @@ void App::stopRecording() {
         activeNotes_.clear();
         recordingActiveElements_.clear();
         recordingClipElement_ = nullptr;
+        recordingAutoRow_ = nullptr;
+        recordingAutoStrip_ = nullptr;
+        recordingPitchDrawn_ = 0;
         recordingWaveElements_.clear();
         recordingWaveDisplay_.clear();
         recordingWaveScale_ = 0.0f;
@@ -3066,6 +3153,9 @@ void App::stopRecording() {
         recordingAudio_ = false;
         recordingTrack_ = 0;
         recordingClipElement_ = nullptr;
+        recordingAutoRow_ = nullptr;
+        recordingAutoStrip_ = nullptr;
+        recordingPitchDrawn_ = 0;
         recordingWaveElements_.clear();
         recordingWaveDisplay_.clear();
         recordingWaveScale_ = 0.0f;
@@ -3110,32 +3200,22 @@ void App::stopRecording() {
     }
 
     if (!recordingPitch_.empty()) {
-        AutomationClip* existing =
-            project_.findAutomation(track, AutomationTarget::PitchBend, kInvalidParamId);
+        // Record as a fresh clip covering the take; a later clip overrides an
+        // earlier one over the same beats, so this overwrites the old section.
         AutomationClip lane;
-        if (existing) {
-            lane = *existing;
-        } else {
-            lane.target = AutomationTarget::PitchBend;
-            lane.name = "Pitch Bend";
-            lane.startBeats = recordingStartBeat_;
-            lane.lengthBeats = 0.0;
-        }
-        for (const AutomationPoint& point : recordingPitch_) lane.points.push_back(point);
+        lane.target = AutomationTarget::PitchBend;
+        lane.name = "Pitch Bend";
+        lane.points = recordingPitch_;
         normalizeAutomationPoints(lane.points);
-        // Match the recorded take's span so the lane lines up with the MIDI clip.
         double laneEnd = end;
-        if (!lane.points.empty()) laneEnd = std::max(laneEnd, lane.points.back().beat);
-        lane.startBeats = std::min(lane.startBeats, recordingStartBeat_);
-        lane.lengthBeats = std::max(lane.lengthBeats, laneEnd - lane.startBeats);
-        if (lane.lengthBeats < 0.25) lane.lengthBeats = 0.25;
-        if (existing) {
-            compound->add(std::make_unique<SetAutomationClipCommand>(track, lane,
-                                                                     "Record pitch bend"));
-        } else {
-            compound->add(std::make_unique<AddAutomationClipCommand>(track, lane,
-                                                                     "Record pitch bend"));
+        lane.startBeats = recordingStartBeat_;
+        if (!lane.points.empty()) {
+            lane.startBeats = std::min(lane.startBeats, lane.points.front().beat);
+            laneEnd = std::max(laneEnd, lane.points.back().beat);
         }
+        lane.lengthBeats = std::max(0.25, laneEnd - lane.startBeats);
+        compound->add(
+            std::make_unique<AddAutomationClipCommand>(track, lane, "Record pitch bend"));
         ++commands;
     }
 
@@ -3156,6 +3236,9 @@ void App::stopRecording() {
     recordingPitch_.clear();
     recordingActiveElements_.clear();
     recordingClipElement_ = nullptr;
+    recordingAutoRow_ = nullptr;
+    recordingAutoStrip_ = nullptr;
+    recordingPitchDrawn_ = 0;
     recordingWaveElements_.clear();
     recordingWaveDisplay_.clear();
     recordingWaveScale_ = 0.0f;
@@ -3407,40 +3490,53 @@ void App::renderAutomationCurve(Rml::Element* container, const AutomationClip& c
                                 float max_value) {
     if (pixels_per_beat <= 0.0 || height <= 0.0 || max_value <= min_value) return;
     const double width = std::max(0.0, clip.lengthBeats * pixels_per_beat);
+    if (width <= 0.0) return;
     const float span = max_value - min_value;
-    const bool bipolar = min_value < 0.0f;
-    const float mid = static_cast<float>(height) * 0.5f;
 
-    for (double x = 0.0; x < width; x += 3.0) {
-        const double beat = clip.startBeats + x / pixels_per_beat;
-        const float value = evaluateAutomation(clip.points, beat, min_value);
+    auto yFor = [&](float value) {
         const float t = std::clamp((value - min_value) / span, 0.0f, 1.0f);
-        const float y = static_cast<float>(height) * (1.0f - t);
+        return static_cast<double>(static_cast<float>(height) * (1.0f - t));
+    };
 
-        Rml::ElementPtr bar = document_->CreateElement("div");
-        bar->SetClass("auto-bar", true);
-        bar->SetProperty("left", px(x));
-        if (bipolar) {
-            const float top = std::min(y, mid);
-            const float bottom = std::max(y, mid);
-            bar->SetProperty("top", px(top));
-            bar->SetProperty("height", px(std::max(1.0f, bottom - top)));
-        } else {
-            bar->SetProperty("top", px(y));
-            bar->SetProperty("height", px(std::max(1.0f, static_cast<float>(height) - y)));
+    // Polyline sampled across the strip, matching the live recording line.
+    constexpr double kStep = 3.0;
+    double prevX = 0.0;
+    double prevY = yFor(evaluateAutomation(clip.points, clip.startBeats, min_value));
+    for (double x = kStep; x <= width + 1e-6; x += kStep) {
+        const double beat = clip.startBeats + x / pixels_per_beat;
+        const double y = yFor(evaluateAutomation(clip.points, beat, min_value));
+        const double dx = x - prevX;
+        const double dy = y - prevY;
+        const double len = std::sqrt(dx * dx + dy * dy);
+        if (len >= 0.5) {
+            const double angle = std::atan2(dy, dx) * 180.0 / 3.14159265358979323846;
+            Rml::ElementPtr seg = document_->CreateElement("div");
+            seg->SetClass("auto-seg", true);
+            seg->SetProperty("left", px(prevX));
+            seg->SetProperty("top", px(prevY - 1.0));
+            seg->SetProperty("width", px(len));
+            seg->SetProperty("transform", "rotate(" + std::to_string(angle) + "deg)");
+            container->AppendChild(std::move(seg));
         }
-        container->AppendChild(std::move(bar));
+        prevX = x;
+        prevY = y;
     }
 }
 
-Rml::ElementPtr App::buildAutomationRow(const Track& track, const AutomationClip& clip) {
+Rml::ElementPtr App::buildAutomationRow(const Track& track) {
     Rml::ElementPtr row = document_->CreateElement("div");
     row->SetClass("auto-row", true);
     if (timelineContentWidth_ > 0.0) row->SetProperty("width", px(timelineContentWidth_));
-    Rml::Element* rowRaw = row.get();
+    autoRowElements_.push_back(row.get());
+    return row;
+}
 
+void App::appendAutomationStrip(Rml::Element* row, const Track& track, const AutomationClip& clip) {
     Rml::ElementPtr strip = document_->CreateElement("div");
     strip->SetClass("auto-clip", true);
+    if (track.id == selectedAutoTrack_ && clip.id == selectedAutoClip_) {
+        strip->SetClass("selected", true);
+    }
     strip->SetId(makeAutomationId(track.id, clip.id));
     strip->SetProperty("left", px(beatToX(clip.startBeats)));
     strip->SetProperty(
@@ -3481,9 +3577,7 @@ Rml::ElementPtr App::buildAutomationRow(const Track& track, const AutomationClip
     right->AddEventListener("mousedown", this);
     stripRaw->AppendChild(std::move(right));
 
-    rowRaw->AppendChild(std::move(strip));
-    autoRowElements_.push_back(rowRaw);
-    return row;
+    row->AppendChild(std::move(strip));
 }
 
 void App::openAutomationPicker(TrackId track_id) {
@@ -3852,7 +3946,97 @@ void App::endAutomationResize() {
     dragMode_ = DragMode::None;
 }
 
-void App::buildClipContent(Rml::Element* content, const Clip& clip) {    if (clip.type == ClipType::Midi) {
+void App::beginAutomationMove(Rml::Element* element, float mouse_x) {
+    TrackId track_id = 0;
+    AutomationClipId clip_id = 0;
+    if (!parseAutomationId(element->GetId(), track_id, clip_id)) return;
+    const AutomationClip* clip = project_.findAutomationClip(track_id, clip_id);
+    if (!clip) return;
+
+    autoMoveTrack_ = track_id;
+    autoMoveClip_ = clip_id;
+    autoMoveElement_ = element;
+    autoMoveOriginal_ = *clip;
+    autoMovePending_ = *clip;
+    autoMoveGrabBeats_ = xToBeat(mouse_x - element->GetAbsoluteLeft());
+    dragMode_ = DragMode::AutoMove;
+}
+
+void App::updateAutomationMove(float mouse_x) {
+    if (!autoMoveElement_) return;
+    Rml::Element* row = autoMoveElement_->GetParentNode();
+    if (!row) return;
+    const double origin = row->GetAbsoluteLeft();
+    double start = xToBeat(mouse_x - origin) - autoMoveGrabBeats_;
+    start = std::max(snap(start), 0.0);
+    const double delta = start - autoMoveOriginal_.startBeats;
+
+    autoMovePending_ = autoMoveOriginal_;
+    autoMovePending_.startBeats = start;
+    for (AutomationPoint& point : autoMovePending_.points) point.beat += delta;
+
+    autoMoveElement_->SetProperty("left", px(beatToX(start)));
+}
+
+void App::endAutomationMove() {
+    if (autoMoveTrack_ == 0 || autoMoveElement_ == nullptr) return;
+    if (autoMovePending_.startBeats != autoMoveOriginal_.startBeats) {
+        undo_.perform(std::make_unique<SetAutomationClipCommand>(
+            autoMoveTrack_, autoMovePending_, "Move automation"));
+    }
+    autoMoveTrack_ = 0;
+    autoMoveClip_ = 0;
+    autoMoveElement_ = nullptr;
+    dragMode_ = DragMode::None;
+}
+
+void App::selectAutomation(TrackId track_id, AutomationClipId clip_id) {
+    if (selectedAutoClip_ != 0 &&
+        (selectedAutoTrack_ != track_id || selectedAutoClip_ != clip_id)) {
+        if (Rml::Element* prev = document_->GetElementById(
+                makeAutomationId(selectedAutoTrack_, selectedAutoClip_))) {
+            prev->SetClass("selected", false);
+        }
+    }
+    selectedAutoTrack_ = track_id;
+    selectedAutoClip_ = clip_id;
+    if (Rml::Element* element = document_->GetElementById(makeAutomationId(track_id, clip_id))) {
+        element->SetClass("selected", true);
+    }
+    // Automation and clip selections are mutually exclusive for the shortcuts.
+    selectedClip_ = 0;
+    selectedClips_.clear();
+    refreshClipSelection();
+}
+
+void App::removeSelectedAutomation() {
+    if (selectedAutoClip_ == 0) return;
+    undo_.perform(std::make_unique<RemoveAutomationClipCommand>(selectedAutoTrack_,
+                                                                selectedAutoClip_));
+    selectedAutoTrack_ = 0;
+    selectedAutoClip_ = 0;
+}
+
+void App::duplicateSelectedAutomation() {
+    if (selectedAutoClip_ == 0) return;
+    const AutomationClip* clip = project_.findAutomationClip(selectedAutoTrack_, selectedAutoClip_);
+    if (!clip) return;
+
+    AutomationClip copy = *clip;
+    copy.id = 0;
+    const double offset = std::max(0.25, clip->lengthBeats);
+    copy.startBeats = clip->startBeats + offset;
+    for (AutomationPoint& point : copy.points) point.beat += offset;
+
+    auto command = std::make_unique<AddAutomationClipCommand>(selectedAutoTrack_, copy,
+                                                              "Duplicate automation");
+    AddAutomationClipCommand* raw = command.get();
+    undo_.perform(std::move(command));
+    selectAutomation(selectedAutoTrack_, raw->automationId());
+}
+
+void App::buildClipContent(Rml::Element* content, const Clip& clip) {
+    if (clip.type == ClipType::Midi) {
         const double clipLen = std::max(clip.lengthBeats, 0.001);
         for (const MidiNote& note : clip.notes) {
             const double noteStart = std::clamp(note.startBeats, 0.0, clipLen);
@@ -4011,6 +4195,47 @@ void App::updateRecordingPreview() {
                 bar->SetProperty("width", px(std::max(1.0, stepPx)));
                 bar->SetProperty("top", pct((1.0 - amplitude) * 50.0));
                 bar->SetProperty("height", pct(amplitude * 100.0));
+            }
+        }
+    }
+
+    if (!recordingAudio_ && !recordingPitch_.empty()) {
+        ensureRecordingAutomationRow();
+        if (recordingAutoStrip_) {
+            const double baseX = beatToX(recordingStartBeat_);
+            const double endBeat = std::max(position, recordingPitch_.back().beat);
+            recordingAutoStrip_->SetProperty("left", px(baseX));
+            recordingAutoStrip_->SetProperty(
+                "width", px(std::max(2.0, beatToX(endBeat) - baseX)));
+
+            const double heightPx = 40.0;
+            auto yFor = [&](float value) {
+                const float t = std::clamp((value + 1.0f) * 0.5f, 0.0f, 1.0f);
+                return heightPx * (1.0 - static_cast<double>(t));
+            };
+            // Append only the new segments each frame; positions are absolute so
+            // the existing line stays put as the take grows.
+            while (recordingPitchDrawn_ + 1 < recordingPitch_.size()) {
+                const AutomationPoint& a = recordingPitch_[recordingPitchDrawn_];
+                const AutomationPoint& b = recordingPitch_[recordingPitchDrawn_ + 1];
+                const double x0 = beatToX(a.beat) - baseX;
+                const double x1 = beatToX(b.beat) - baseX;
+                const double y0 = yFor(a.value);
+                const double y1 = yFor(b.value);
+                const double dx = x1 - x0;
+                const double dy = y1 - y0;
+                const double len = std::sqrt(dx * dx + dy * dy);
+                if (len >= 0.5) {
+                    const double angle = std::atan2(dy, dx) * 180.0 / 3.14159265358979323846;
+                    Rml::ElementPtr seg = document_->CreateElement("div");
+                    seg->SetClass("auto-seg", true);
+                    seg->SetProperty("left", px(x0));
+                    seg->SetProperty("top", px(y0 - 1.0));
+                    seg->SetProperty("width", px(len));
+                    seg->SetProperty("transform", "rotate(" + std::to_string(angle) + "deg)");
+                    recordingAutoStrip_->AppendChild(std::move(seg));
+                }
+                ++recordingPitchDrawn_;
             }
         }
     }
@@ -4279,6 +4504,20 @@ void App::ProcessEvent(Rml::Event& event) {
                 return;
             }
 
+            if (id.rfind("auto:", 0) == 0) {
+                TrackId trackId = 0;
+                AutomationClipId clipId = 0;
+                if (parseAutomationId(id, trackId, clipId)) {
+                    selectTrack(trackId);
+                    selectAutomation(trackId, clipId);
+                    showContextMenu(mouse_x, mouse_y,
+                                    {{"ctx:duplicateauto", "Duplicate automation"},
+                                     {"ctx:removeauto", "Delete automation"}});
+                }
+                event.StopPropagation();
+                return;
+            }
+
             if (id.rfind("clip:", 0) == 0) {
                 TrackId trackId = 0;
                 ClipId clipId = 0;
@@ -4446,7 +4685,11 @@ void App::ProcessEvent(Rml::Event& event) {
             AutomationClipId clipId = 0;
             // Don't stop propagation: RmlUi only emits a following dblclick
             // event if the mousedown was not consumed.
-            if (parseAutomationId(id, trackId, clipId)) selectTrack(trackId);
+            if (parseAutomationId(id, trackId, clipId)) {
+                selectTrack(trackId);
+                selectAutomation(trackId, clipId);
+                beginAutomationMove(element, mouse_x);
+            }
         } else if (id.rfind("aep:", 0) == 0) {
             beginAutomationPointDrag(id, mouse_x, mouse_y);
             event.StopPropagation();
@@ -4511,6 +4754,8 @@ void App::ProcessEvent(Rml::Event& event) {
         } else if (dragMode_ == DragMode::AutoResizeLeft ||
                    dragMode_ == DragMode::AutoResizeRight) {
             updateAutomationResize(move_x);
+        } else if (dragMode_ == DragMode::AutoMove) {
+            updateAutomationMove(move_x);
         } else if (dragMode_ == DragMode::AutoPoint) {
             updateAutomationPointDrag(move_x, move_y);
         } else if (dragMode_ != DragMode::None) {
@@ -4532,6 +4777,11 @@ void App::ProcessEvent(Rml::Event& event) {
         }
         if (dragMode_ == DragMode::AutoResizeLeft || dragMode_ == DragMode::AutoResizeRight) {
             endAutomationResize();
+            event.StopPropagation();
+            return;
+        }
+        if (dragMode_ == DragMode::AutoMove) {
+            endAutomationMove();
             event.StopPropagation();
             return;
         }
@@ -4561,6 +4811,18 @@ void App::ProcessEvent(Rml::Event& event) {
         }
         if (id == "ctx:removeclip") {
             removeSelectedClip();
+            hideContextMenu();
+            event.StopPropagation();
+            return;
+        }
+        if (id == "ctx:duplicateauto") {
+            duplicateSelectedAutomation();
+            hideContextMenu();
+            event.StopPropagation();
+            return;
+        }
+        if (id == "ctx:removeauto") {
+            removeSelectedAutomation();
             hideContextMenu();
             event.StopPropagation();
             return;

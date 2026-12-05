@@ -47,10 +47,11 @@ struct RenderTrack {
     std::vector<RenderMidiNote> notes;
     AudioNode* instrument = nullptr;
     std::vector<AudioNode*> inserts;
-    // Automation curves baked from the track's AutomationClips, at absolute
-    // timeline beats. Empty means the static value/behavior is used.
-    std::vector<AutomationPoint> gainAutomation;
-    std::vector<AutomationPoint> pitchAutomation;
+    // Automation clips baked from the track, each active over its own beat
+    // range (a later clip overrides an earlier one in the overlap). Empty means
+    // the static value/behavior is used.
+    std::vector<AutomationClip> gainAutomation;
+    std::vector<AutomationClip> pitchAutomation;
     mutable std::atomic<float> gain{1.0f};
     // Output gate: false when this track's output must not reach its
     // destination. Set by a mute (which therefore silences everything routed
@@ -144,6 +145,9 @@ public:
     void submitMidi(const MidiEvent& event);
     int pollMidi(MidiEvent* out, int max);
     void setArmedTrack(TrackId id) { armedTrack_.store(id, std::memory_order_release); }
+    // While recording MIDI on this track, timeline pitch automation is muted so
+    // the live pitch wheel is what's heard.
+    void setRecordingTrack(TrackId id) { recordingTrack_.store(id, std::memory_order_release); }
 
     // MIDI input device picker. `listMidiDevices` enumerates the sources the OS
     // exposes; `selectMidiDevice` reopens the input on a new source (an empty id
@@ -255,6 +259,7 @@ private:
     SpscQueue<MidiEvent, 256> monitorMidi_; // MIDI thread -> audio thread
     SpscQueue<MidiEvent, 256> localMidi_;   // control thread -> audio thread
     std::atomic<TrackId> armedTrack_{0};
+    std::atomic<TrackId> recordingTrack_{0};
     MidiEvent liveMidi_[64];
     int liveMidiCount_ = 0;
 
