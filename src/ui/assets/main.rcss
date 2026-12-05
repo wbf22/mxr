@@ -647,9 +647,9 @@ button.primary:hover {
 #piano-roll {
 	position: absolute;
 	left: 50%;
-	top: 90dp;
-	margin-left: -290dp;
-	width: 580dp;
+	top: 60dp;
+	margin-left: -500dp;
+	width: 1000dp;
 	background: #1b1d27;
 	border: 1dp #454b63;
 	padding: 10dp;
@@ -973,6 +973,7 @@ scrollbarcorner {
 	justify-content: space-between;
 	align-items: center;
 	margin-bottom: 8dp;
+	cursor: move;
 }
 
 #pr-title {
@@ -987,7 +988,7 @@ scrollbarcorner {
 
 #pr-body {
 	display: flex;
-	height: 320dp;
+	height: 520dp;
 }
 
 #pr-keys-col {
@@ -1249,9 +1250,9 @@ scrollbarcorner {
 #auto-editor {
 	position: absolute;
 	left: 50%;
-	top: 90dp;
-	width: 620dp;
-	margin-left: -310dp;
+	top: 60dp;
+	width: 1000dp;
+	margin-left: -500dp;
 	z-index: 15;
 	background: #1b1d27;
 	border: 1dp #3a3f52;
@@ -1263,6 +1264,7 @@ scrollbarcorner {
 	padding: 6dp 10dp;
 	background: #23262f;
 	border-bottom: 1dp #3a3f52;
+	cursor: move;
 }
 
 #ae-title {
@@ -1278,7 +1280,7 @@ scrollbarcorner {
 }
 
 #ae-body {
-	height: 260dp;
+	height: 440dp;
 	display: flex;
 	flex-direction: column;
 }

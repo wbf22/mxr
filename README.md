@@ -21,6 +21,10 @@ Known Limitations
 If you really like mxr and would like to support us here's our github sponsers link https://github.com/sponsors/wbf22
 
 
+## Building
+
+So far we haven't got an installer yet, so you have to build
+
 ## Getting Started
 
 When you first open a project you'll probably want to get setup with your audio and midi inputs. MXR automatically detects those on your system and puts them in drop down on the top. All you need to do is select the device you want to use. 

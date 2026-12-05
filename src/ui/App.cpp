@@ -432,6 +432,7 @@ bool App::init() {
     timelineHScroll_ = document_->GetElementById("timeline-hscroll");
     timelineThumb_ = document_->GetElementById("timeline-thumb");
     pianoRoll_ = document_->GetElementById("piano-roll");
+    prHeader_ = document_->GetElementById("pr-header");
     prKeys_ = document_->GetElementById("pr-keys");
     prGrid_ = document_->GetElementById("pr-grid");
     prScroll_ = document_->GetElementById("pr-scroll");
@@ -460,6 +461,7 @@ bool App::init() {
     autoWindow_ = document_->GetElementById("auto-window");
     autoList_ = document_->GetElementById("auto-list");
     autoEditor_ = document_->GetElementById("auto-editor");
+    autoEditorHeader_ = document_->GetElementById("ae-header");
     autoEditorGrid_ = document_->GetElementById("ae-grid");
     autoEditorRuler_ = document_->GetElementById("ae-ruler");
     autoEditorScroll_ = document_->GetElementById("ae-scroll");
@@ -474,6 +476,8 @@ bool App::init() {
     if (timelineHScroll_) timelineHScroll_->AddEventListener("mousedown", this);
     prGrid_->AddEventListener("dblclick", this);
     prGrid_->AddEventListener("mousedown", this);
+    if (prHeader_) prHeader_->AddEventListener("mousedown", this);
+    if (autoEditorHeader_) autoEditorHeader_->AddEventListener("mousedown", this);
     if (autoEditorGrid_) {
         autoEditorGrid_->AddEventListener("dblclick", this);
         autoEditorGrid_->AddEventListener("mousedown", this);
@@ -512,13 +516,14 @@ void App::shutdown() {
     context_ = nullptr;
     document_ = nullptr;
     timeline_ = ruler_ = playhead_ = playheadClip_ = rows_ = nullptr;
-    pianoRoll_ = prKeys_ = prGrid_ = prScroll_ = prRuler_ = nullptr;
+    pianoRoll_ = prKeys_ = prGrid_ = prScroll_ = prRuler_ = prHeader_ = nullptr;
     slotWindow_ = swTitle_ = swChain_ = swList_ = nullptr;
     keyboardWindow_ = keyboardKeys_ = nullptr;
     mixWindow_ = mixList_ = nullptr;
     exportDialog_ = nullptr;
     selectedHeader_ = nullptr;
     dragElement_ = dragLane_ = highlightedLane_ = masterLane_ = faderFill_ = nullptr;
+    windowDragElement_ = nullptr;
     laneElements_.clear();
     faderRefs_.clear();
     if (rmlReady_) {
@@ -907,42 +912,53 @@ void App::syncTrackHeaders() {
     }
 }
 
-void App::buildRulerTicks() {
-    ruler_->SetInnerRML("");
+std::vector<std::pair<double, int>> App::collectBarMarks(double fromBeat, double toBeat) const {
+    std::vector<std::pair<double, int>> marks;
+    if (toBeat <= fromBeat) return marks;
 
     const auto& signatures = project_.timeSignatures();
-    std::vector<double> barPositions;
     int barNumber = 0;
 
     // Lay bars out segment by segment: each time signature defines a bar length
     // of numerator * 4 / denominator quarter-note beats, starting at its change.
+    // Numbering always starts at beat 0 so the markers match the timeline ruler.
     for (std::size_t i = 0; i < signatures.size(); ++i) {
         const double segmentStart = std::max(0.0, signatures[i].positionBeats);
-        const double segmentEnd =
-            (i + 1 < signatures.size()) ? signatures[i + 1].positionBeats : timelineBeats_;
-        if (segmentStart >= timelineBeats_) break;
+        if (segmentStart > toBeat + 1e-6) break;
+        const double nextStart =
+            (i + 1 < signatures.size()) ? signatures[i + 1].positionBeats : toBeat + 1.0;
 
         const double barBeats = static_cast<double>(signatures[i].numerator) * 4.0 /
                                 static_cast<double>(signatures[i].denominator);
         if (barBeats <= 0.0) continue;
 
-        const double visibleEnd = std::min(segmentEnd, timelineBeats_);
-        for (double beat = segmentStart; beat < visibleEnd - 1e-6; beat += barBeats) {
-            barPositions.push_back(beat);
-
-            Rml::ElementPtr tick = document_->CreateElement("div");
-            tick->SetClass("tick", true);
-            tick->SetClass("bar", true);
-            tick->SetProperty("left", px(beatToX(beat)));
-
-            Rml::ElementPtr label = document_->CreateElement("div");
-            label->SetClass("tick-label", true);
-            label->SetInnerRML(std::to_string(barNumber));
-            tick->AppendChild(std::move(label));
-
-            ruler_->AppendChild(std::move(tick));
+        for (double beat = segmentStart; beat < nextStart - 1e-6 && beat <= toBeat + 1e-6;
+             beat += barBeats) {
+            if (beat >= fromBeat - 1e-6) marks.push_back({beat, barNumber});
             ++barNumber;
         }
+    }
+    return marks;
+}
+
+void App::buildRulerTicks() {
+    ruler_->SetInnerRML("");
+
+    std::vector<double> barPositions;
+    for (const auto& mark : collectBarMarks(0.0, timelineBeats_)) {
+        barPositions.push_back(mark.first);
+
+        Rml::ElementPtr tick = document_->CreateElement("div");
+        tick->SetClass("tick", true);
+        tick->SetClass("bar", true);
+        tick->SetProperty("left", px(beatToX(mark.first)));
+
+        Rml::ElementPtr label = document_->CreateElement("div");
+        label->SetClass("tick-label", true);
+        label->SetInnerRML(std::to_string(mark.second));
+        tick->AppendChild(std::move(label));
+
+        ruler_->AppendChild(std::move(tick));
     }
 
     for (int beat = 0; beat <= static_cast<int>(timelineBeats_); ++beat) {
@@ -1482,6 +1498,37 @@ void App::beginClipDrag(Rml::Element* element, float mouse_x) {
     dragGrabBeats_ = xToBeat(mouse_x - element->GetAbsoluteLeft());
 }
 
+void App::beginWindowDrag(Rml::Element* header, float mouse_x, float mouse_y) {
+    if (!header) return;
+    Rml::Element* window = header->GetParentNode();
+    if (!window) return;
+    Rml::Element* parent = window->GetParentNode();
+    const double parentLeft = parent ? parent->GetAbsoluteLeft() : 0.0;
+    const double parentTop = parent ? parent->GetAbsoluteTop() : 0.0;
+
+    windowDragElement_ = window;
+    windowDragGrabX_ = mouse_x;
+    windowDragGrabY_ = mouse_y;
+    windowDragStartLeft_ = window->GetAbsoluteLeft() - parentLeft;
+    windowDragStartTop_ = window->GetAbsoluteTop() - parentTop;
+    // Drop the centering margin so `left` becomes an absolute position.
+    window->SetProperty("margin-left", "0");
+    dragMode_ = DragMode::WindowMove;
+}
+
+void App::updateWindowDrag(float mouse_x, float mouse_y) {
+    if (dragMode_ != DragMode::WindowMove || !windowDragElement_) return;
+    const double left = windowDragStartLeft_ + (mouse_x - windowDragGrabX_);
+    const double top = std::max(0.0, windowDragStartTop_ + (mouse_y - windowDragGrabY_));
+    windowDragElement_->SetProperty("left", px(left));
+    windowDragElement_->SetProperty("top", px(top));
+}
+
+void App::endWindowDrag() {
+    windowDragElement_ = nullptr;
+    dragMode_ = DragMode::None;
+}
+
 void App::beginFaderDrag(Rml::Element* element, float mouse_x) {
     TrackId trackId = 0;
     if (!parseFaderId(element->GetId(), trackId)) return;
@@ -1966,6 +2013,7 @@ void App::buildPianoRoll() {
         maxEnd = std::max(maxEnd, note.startBeats + note.lengthBeats);
     }
     prTotalBeats_ = std::max(4.0, std::ceil(maxEnd / 4.0) * 4.0 + 4.0);
+    const auto barMarks = collectBarMarks(clip->startBeats, clip->startBeats + prTotalBeats_);
 
     const float prevTop = prScroll_ ? prScroll_->GetScrollTop() : 0.0f;
     const float prevLeft = prScroll_ ? prScroll_->GetScrollLeft() : 0.0f;
@@ -1977,11 +2025,12 @@ void App::buildPianoRoll() {
 
     if (prRuler_) {
         prRuler_->SetInnerRML("");
-        for (double beat = 0.0; beat <= prTotalBeats_ + 1e-6; beat += 4.0) {
+        for (const auto& mark : barMarks) {
+            const double local = mark.first - clip->startBeats;
             Rml::ElementPtr label = document_->CreateElement("div");
             label->SetClass("pr-bar-label", true);
-            label->SetProperty("left", px(beat * prPixelsPerBeat_ + 3));
-            label->SetInnerRML(std::to_string(static_cast<int>(beat / 4.0) + 1));
+            label->SetProperty("left", px(local * prPixelsPerBeat_ + 3));
+            label->SetInnerRML(std::to_string(mark.second));
             prRuler_->AppendChild(std::move(label));
         }
     }
@@ -2003,11 +2052,12 @@ void App::buildPianoRoll() {
         line->SetProperty("left", px(beat * prPixelsPerBeat_));
         prGrid_->AppendChild(std::move(line));
     }
-    for (double beat = 0.0; beat <= prTotalBeats_ + 1e-6; beat += 4.0) {
+    for (const auto& mark : barMarks) {
+        const double local = mark.first - clip->startBeats;
         Rml::ElementPtr line = document_->CreateElement("div");
         line->SetClass("pr-vline", true);
         line->SetClass("bar", true);
-        line->SetProperty("left", px(beat * prPixelsPerBeat_));
+        line->SetProperty("left", px(local * prPixelsPerBeat_));
         prGrid_->AppendChild(std::move(line));
     }
 
@@ -3697,17 +3747,21 @@ void App::buildAutomationEditor() {
     const double ppb = autoEditPxPerBeat_;
     const double grid = std::max(0.01, autoEditGridBeats_);
     const double width = std::max(2.0, clip.lengthBeats) * ppb;
-    const double height = 240.0 * uiScale_;
+    const double height = 420.0 * uiScale_;
     autoEditorGrid_->SetProperty("width", px(width));
     autoEditorGrid_->SetProperty("height", px(height));
 
+    const auto barMarks =
+        collectBarMarks(clip.startBeats, clip.startBeats + clip.lengthBeats);
+
     if (autoEditorRuler_) {
         autoEditorRuler_->SetInnerRML("");
-        for (double b = 0.0; b <= clip.lengthBeats + 1e-6; b += 4.0) {
+        for (const auto& mark : barMarks) {
+            const double local = mark.first - clip.startBeats;
             Rml::ElementPtr label = document_->CreateElement("div");
             label->SetClass("ae-bar-label", true);
-            label->SetProperty("left", px(b * ppb + 3));
-            label->SetInnerRML(std::to_string(static_cast<int>(b / 4.0) + 1));
+            label->SetProperty("left", px(local * ppb + 3));
+            label->SetInnerRML(std::to_string(mark.second));
             autoEditorRuler_->AppendChild(std::move(label));
         }
     }
@@ -3725,10 +3779,16 @@ void App::buildAutomationEditor() {
     for (double b = 0.0; b <= clip.lengthBeats + 1e-9; b += grid) {
         Rml::ElementPtr line = document_->CreateElement("div");
         line->SetClass("ae-vline", true);
-        if (std::fabs(std::fmod(b, 4.0)) < 1e-6 || std::fabs(std::fmod(b, 4.0) - 4.0) < 1e-6) {
-            line->SetClass("beat", true);
-        }
         line->SetProperty("left", px(b * ppb));
+        autoEditorGrid_->AppendChild(std::move(line));
+    }
+    for (const auto& mark : barMarks) {
+        const double local = mark.first - clip.startBeats;
+        if (local < -1e-6 || local > clip.lengthBeats + 1e-6) continue;
+        Rml::ElementPtr line = document_->CreateElement("div");
+        line->SetClass("ae-vline", true);
+        line->SetClass("beat", true);
+        line->SetProperty("left", px(local * ppb));
         autoEditorGrid_->AppendChild(std::move(line));
     }
     for (int i = 1; i < 4; ++i) {
@@ -4585,6 +4645,22 @@ void App::ProcessEvent(Rml::Event& event) {
             event.StopPropagation();
             return;
         }
+        if (id == "pr-header" || id == "ae-header") {
+            bool on_control = false;
+            for (Rml::Element* e = event.GetTargetElement(); e && e != element;
+                 e = e->GetParentNode()) {
+                const Rml::String tag = e->GetTagName();
+                if (tag == "button" || tag == "select" || tag == "input") {
+                    on_control = true;
+                    break;
+                }
+            }
+            if (!on_control) {
+                beginWindowDrag(element, mouse_x, mouse_y);
+                event.StopPropagation();
+            }
+            return;
+        }
         if (id == "pr-grid") {
             // Don't stop propagation here: RmlUi only emits a following
             // dblclick event if the mousedown was not consumed.
@@ -4758,6 +4834,8 @@ void App::ProcessEvent(Rml::Event& event) {
             updateAutomationMove(move_x);
         } else if (dragMode_ == DragMode::AutoPoint) {
             updateAutomationPointDrag(move_x, move_y);
+        } else if (dragMode_ == DragMode::WindowMove) {
+            updateWindowDrag(move_x, move_y);
         } else if (dragMode_ != DragMode::None) {
             const bool alt = event.GetParameter<int>("alt_key", 0) != 0;
             updateDrag(move_x, move_y, !alt);
@@ -4797,6 +4875,11 @@ void App::ProcessEvent(Rml::Event& event) {
         }
         if (dragMode_ == DragMode::TimelineSelect) {
             endTimelineSelect();
+            event.StopPropagation();
+            return;
+        }
+        if (dragMode_ == DragMode::WindowMove) {
+            endWindowDrag();
             event.StopPropagation();
             return;
         }

@@ -71,7 +71,8 @@ private:
         AutoPoint,
         SelectBox,
         TimelineSelect,
-        TimelineScroll
+        TimelineScroll,
+        WindowMove
     };
     enum class SlotMode { None, Source, Plugins };
 
@@ -84,6 +85,9 @@ private:
     void refreshAudioDevices();
 
     void buildRulerTicks();
+    // Absolute-beat bar boundaries in [fromBeat, toBeat], with the same 0-based
+    // numbering the timeline ruler uses. Shared by the timeline and editors.
+    std::vector<std::pair<double, int>> collectBarMarks(double fromBeat, double toBeat) const;
     void rebuildTimeline();
     Rml::ElementPtr buildTrackHeader(const Track& track, bool is_master);
     bool isEditingTrackName() const;
@@ -109,6 +113,9 @@ private:
 
     void beginSeek(float mouse_x, bool snap);
     void beginClipDrag(Rml::Element* element, float mouse_x);
+    void beginWindowDrag(Rml::Element* header, float mouse_x, float mouse_y);
+    void updateWindowDrag(float mouse_x, float mouse_y);
+    void endWindowDrag();
     void beginClipResize(Rml::Element* element, float mouse_x, int edge);
     void updateClipResize(float mouse_x);
     void endClipResize();
@@ -261,6 +268,7 @@ private:
     Rml::Element* timelineHScroll_ = nullptr;
     Rml::Element* timelineThumb_ = nullptr;
     Rml::Element* pianoRoll_ = nullptr;
+    Rml::Element* prHeader_ = nullptr;
     Rml::Element* prKeys_ = nullptr;
     Rml::Element* prGrid_ = nullptr;
     Rml::Element* prScroll_ = nullptr;
@@ -392,6 +400,7 @@ private:
 
     // Automation point editor dialog.
     Rml::Element* autoEditor_ = nullptr;
+    Rml::Element* autoEditorHeader_ = nullptr;
     Rml::Element* autoEditorGrid_ = nullptr;
     Rml::Element* autoEditorRuler_ = nullptr;
     Rml::Element* autoEditorScroll_ = nullptr;
@@ -441,6 +450,12 @@ private:
     double dragPendingStart_ = 0.0;
     TrackId dragTargetTrack_ = 0;
     bool dragToNewTrack_ = false;
+
+    Rml::Element* windowDragElement_ = nullptr;
+    float windowDragGrabX_ = 0.0f;
+    float windowDragGrabY_ = 0.0f;
+    double windowDragStartLeft_ = 0.0;
+    double windowDragStartTop_ = 0.0;
 
     TrackId clipResizeTrack_ = 0;
     ClipId clipResizeClip_ = 0;
