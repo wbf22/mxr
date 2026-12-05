@@ -36,7 +36,6 @@ struct UiModel {
 struct FaderRef {
     TrackId track = 0;
     Rml::Element* fill = nullptr;
-    Rml::Element* value = nullptr;
 };
 
 class App : public Rml::EventListener {
@@ -247,6 +246,7 @@ private:
     void copySelection();
     void pasteClipboard();
     void saveProjectToChosen();
+    void showToast(const Rml::String& message);
     void applyGridDivision(const Rml::String& label);
     static double gridBeatsForLabel(const Rml::String& label);
     void showContextMenu(float x, float y,
@@ -419,6 +419,8 @@ private:
     std::vector<Clip> clipClipboard_;
 
     Rml::Element* contextMenu_ = nullptr;
+    Rml::Element* toast_ = nullptr;
+    double toastUntil_ = 0.0;
     Rml::Element* keyboardWindow_ = nullptr;
     Rml::Element* keyboardKeys_ = nullptr;
     bool keyboardVisible_ = false;

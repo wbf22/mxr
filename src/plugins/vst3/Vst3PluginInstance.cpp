@@ -257,7 +257,9 @@ public:
         processData_.prepare(*component_, 0, vst::kSample32);
 
         if (component_->setActive(true) != st::kResultOk) return false;
-        if (processor_->setProcessing(true) != st::kResultOk) return false;
+        // Some plugins (e.g. LSP) return kNotImplemented from setProcessing even
+        // though they process correctly, so its result is advisory.
+        processor_->setProcessing(true);
 
         return true;
     }

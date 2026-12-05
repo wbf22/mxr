@@ -817,6 +817,7 @@ void Engine::rebuildPlan(const Project& project) {
                 auto instance = host->createInstance(info, sampleRate_, kScratchFrames);
                 if (instance) {
                     it = pluginInstances_.emplace(slot.id, std::move(instance)).first;
+                    if (!slot.state.empty()) it->second->setState(slot.state);
                     break;
                 }
             }

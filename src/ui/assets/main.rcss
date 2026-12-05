@@ -203,7 +203,7 @@ button.primary:hover {
 }
 
 .row-gutter {
-	flex: 0 0 170dp;
+	flex: 0 0 200dp;
 	height: 28dp;
 	background: #191b24;
 	border-bottom: 1dp #2a2d3a;
@@ -251,7 +251,7 @@ button.primary:hover {
 }
 
 .track-header {
-	flex: 0 0 170dp;
+	flex: 0 0 200dp;
 	box-sizing: border-box;
 	position: relative;
 	overflow: hidden;
@@ -410,7 +410,7 @@ button.primary:hover {
 	flex: 1 1 0;
 	min-width: 0;
 	width: auto;
-	font-size: 13dp;
+	font-size: 16dp;
 	color: #cdd2e6;
 	background: transparent;
 	border: 1dp transparent;
@@ -428,14 +428,8 @@ button.primary:hover {
 	color: #e8e8ee;
 }
 
-.vol-value {
-	flex: 0 0 auto;
-	font-size: 11dp;
-	color: #8b90a6;
-}
-
 .fader {
-	width: 150dp;
+	width: 180dp;
 	height: 14dp;
 	margin-left: 10dp;
 	background: #2a2d3a;
@@ -563,7 +557,7 @@ button.primary:hover {
 
 #playhead-clip {
 	position: absolute;
-	left: 170dp;
+	left: 200dp;
 	right: 0;
 	top: 0;
 	bottom: 0;
@@ -582,7 +576,7 @@ button.primary:hover {
 
 #timeline-hscroll {
 	position: absolute;
-	left: 170dp;
+	left: 200dp;
 	right: 0;
 	bottom: 0;
 	height: 12dp;
@@ -603,6 +597,23 @@ button.primary:hover {
 
 .hidden {
 	display: none;
+}
+
+#toast {
+	position: absolute;
+	left: 50%;
+	bottom: 22dp;
+	margin-left: -110dp;
+	width: 220dp;
+	box-sizing: border-box;
+	text-align: center;
+	background: #23262f;
+	border: 1dp #454b63;
+	padding: 8dp 12dp;
+	font-size: 13dp;
+	color: #e8e8ee;
+	z-index: 40;
+	pointer-events: none;
 }
 
 #context-menu {

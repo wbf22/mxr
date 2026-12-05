@@ -48,6 +48,11 @@ struct PluginSlot {
     std::string name;
     std::string path;
     std::string uid;
+    // Serialized plugin state to apply when the engine first creates the
+    // instance for this slot. Empty for ordinary slots; populated when a track
+    // is duplicated so the copy starts from the same preset rather than the
+    // plugin's default.
+    std::vector<std::uint8_t> state;
 };
 
 struct Track {

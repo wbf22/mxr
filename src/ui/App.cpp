@@ -64,6 +64,12 @@
 namespace mxr {
 namespace {
 
+double nowSeconds() {
+    return std::chrono::duration<double>(
+               std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
+
 constexpr double kSnapBeats = 0.25;
 
 constexpr int kPrLowNote = 24;   // C1
@@ -472,6 +478,7 @@ bool App::init() {
     routeList_ = document_->GetElementById("route-list");
     exportDialog_ = document_->GetElementById("export-dialog");
     contextMenu_ = document_->GetElementById("context-menu");
+    toast_ = document_->GetElementById("toast");
     autoWindow_ = document_->GetElementById("auto-window");
     autoList_ = document_->GetElementById("auto-list");
     autoEditor_ = document_->GetElementById("auto-editor");
@@ -756,6 +763,11 @@ void App::frame() {
     // Reapply once layout has run so the horizontal offset survives edits.
     applyTimelineScroll();
 
+    if (toast_ && toastUntil_ > 0.0 && nowSeconds() >= toastUntil_) {
+        toastUntil_ = 0.0;
+        toast_->SetClass("hidden", true);
+    }
+
     if (prCenterPending_ && prScroll_ && prGrid_) {
         prCenterPending_ = false;
         const float viewH = prScroll_->GetClientHeight();
@@ -937,9 +949,6 @@ void App::syncTrackHeaders() {
         const float range = param->range.max - param->range.min;
         const float ratio = range > 0.0f ? (param->value - param->range.min) / range : 0.0f;
         ref.fill->SetProperty("width", std::to_string(static_cast<int>(ratio * 100.0f)) + "%");
-        if (ref.value) {
-            ref.value->SetInnerRML(std::to_string(static_cast<int>(param->value * 100.0f)) + "%");
-        }
     }
 }
 
@@ -1268,12 +1277,6 @@ Rml::ElementPtr App::buildTrackHeader(const Track& track, bool is_master) {
         top->AppendChild(std::move(solo));
     }
 
-    Rml::ElementPtr value = document_->CreateElement("span");
-    value->SetClass("vol-value", true);
-    value->SetInnerRML("100%");
-    Rml::Element* valueRaw = value.get();
-    top->AppendChild(std::move(value));
-
     header->AppendChild(std::move(top));
 
     Rml::ElementPtr fader = document_->CreateElement("div");
@@ -1286,7 +1289,7 @@ Rml::ElementPtr App::buildTrackHeader(const Track& track, bool is_master) {
     fader->AddEventListener("mousedown", this);
     header->AppendChild(std::move(fader));
 
-    faderRefs_.push_back(FaderRef{track.id, fillRaw, valueRaw});
+    faderRefs_.push_back(FaderRef{track.id, fillRaw});
 
     if (!is_master) {
         Rml::ElementPtr source = document_->CreateElement("div");
@@ -1403,7 +1406,7 @@ void App::scrollTimelineBy(double delta) {
 void App::refreshTimelineWidth() {
     double viewport = rulerClip_ ? rulerClip_->GetClientWidth() : 0.0;
     if (viewport <= 0.0 && timeline_) {
-        viewport = std::max(0.0, timeline_->GetClientWidth() - 170.0 * uiScale_);
+        viewport = std::max(0.0, timeline_->GetClientWidth() - 200.0 * uiScale_);
     }
     timelineContentWidth_ = std::max(beatToX(timelineBeats_), viewport);
     if (ruler_) ruler_->SetProperty("width", px(timelineContentWidth_));
@@ -1921,8 +1924,20 @@ void App::duplicateTrack(TrackId track_id) {
         clip.id = project_.allocId();
         for (MidiNote& note : clip.notes) note.id = project_.allocId();
     }
-    if (copy.instrument) copy.instrument->id = project_.allocId();
-    for (PluginSlot& slot : copy.inserts) slot.id = project_.allocId();
+    if (copy.instrument) {
+        copy.instrument->id = project_.allocId();
+        std::vector<std::uint8_t> state;
+        if (engine_.pluginState(source->instrument->id, state)) {
+            copy.instrument->state = std::move(state);
+        }
+    }
+    for (std::size_t i = 0; i < copy.inserts.size(); ++i) {
+        copy.inserts[i].id = project_.allocId();
+        std::vector<std::uint8_t> state;
+        if (engine_.pluginState(source->inserts[i].id, state)) {
+            copy.inserts[i].state = std::move(state);
+        }
+    }
 
     const float volume = project_.params().value(source->volumeParam);
 
@@ -2391,6 +2406,14 @@ void App::saveProjectToChosen() {
     }
     projectPath_ = directory;
     std::printf("mxr: saved to %s\n", directory.c_str());
+    showToast("Project saved");
+}
+
+void App::showToast(const Rml::String& message) {
+    if (!toast_) return;
+    toast_->SetInnerRML(message);
+    toast_->SetClass("hidden", false);
+    toastUntil_ = nowSeconds() + 2.5;
 }
 
 void App::quantizeNotes() {
@@ -5195,7 +5218,9 @@ void App::ProcessEvent(Rml::Event& event) {
             try {
                 const Track* track = project_.findTrack(std::stoull(id.substr(9)));
                 if (track && track->instrument) {
-                    engine_.openPluginEditor(track->instrument->id);
+                    if (!engine_.openPluginEditor(track->instrument->id)) {
+                        showToast("Plugin editor unavailable");
+                    }
                 }
             } catch (...) {
             }
@@ -5204,7 +5229,9 @@ void App::ProcessEvent(Rml::Event& event) {
             TrackId trackId = 0;
             std::uint64_t slotId = 0;
             if (parseChainId(id, trackId, slotId)) {
-                engine_.openPluginEditor(slotId);
+                if (!engine_.openPluginEditor(slotId)) {
+                    showToast("Plugin editor unavailable");
+                }
             }
             event.StopPropagation();
         } else if (id.rfind("track:", 0) == 0) {
