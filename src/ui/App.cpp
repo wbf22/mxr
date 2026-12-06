@@ -516,7 +516,11 @@ bool App::init() {
     if (autoEditorRuler_) autoEditorRuler_->AddEventListener("mousescroll", this);
     if (prScroll_) prScroll_->AddEventListener("mousescroll", this);
     if (prKeys_) prKeys_->AddEventListener("mousescroll", this);
-    if (prRuler_) prRuler_->AddEventListener("mousescroll", this);
+    if (prRuler_) {
+        prRuler_->AddEventListener("mousescroll", this);
+        prRuler_->AddEventListener("mousedown", this);
+    }
+    if (autoEditorRuler_) autoEditorRuler_->AddEventListener("mousedown", this);
     // Key/mouse events are dispatched to the context root when nothing is
     // focused, so listen there rather than on the document element.
     Rml::Element* event_root = context_->GetRootElement();
@@ -548,6 +552,8 @@ void App::shutdown() {
     timeline_ = ruler_ = playhead_ = playheadClip_ = rows_ = nullptr;
     rulerTicks_ = loopBar_ = loopOverlay_ = nullptr;
     pianoRoll_ = prKeys_ = prGrid_ = prScroll_ = prRuler_ = prRulerContent_ = prHeader_ = nullptr;
+    prPlayhead_ = nullptr;
+    autoEditorGrid_ = autoEditorRuler_ = autoEditorRulerContent_ = autoEditorPlayhead_ = nullptr;
     slotWindow_ = swTitle_ = swChain_ = swList_ = nullptr;
     keyboardWindow_ = keyboardKeys_ = nullptr;
     mixWindow_ = mixList_ = nullptr;
@@ -767,6 +773,7 @@ void App::frame() {
     syncTrackHeaders();
     updatePlayhead();
     updateLoopRegion();
+    updateEditorPlayheads();
     context_->Update();
 
     // Rebuilding the timeline recreates the lane viewports, so any scroll set
@@ -1657,6 +1664,73 @@ void App::updateLoopRegion() {
     }
 }
 
+void App::updateEditorPlayheads() {
+    const double position =
+        countInActive_ ? countInEndBeat_ : project_.transport().positionBeats.load();
+
+    if (prPlayhead_) {
+        const Clip* clip = project_.findClip(pianoTrack_, pianoClip_);
+        const bool visible =
+            clip && position >= clip->startBeats - 1e-9 &&
+            position <= clip->startBeats + prTotalBeats_ + 1e-9;
+        const float left =
+            visible ? static_cast<float>((position - clip->startBeats) * prPixelsPerBeat_) : -1.0f;
+        if (visible != prPlayheadVisible_) {
+            prPlayheadVisible_ = visible;
+            prPlayhead_->SetClass("hidden", !visible);
+            lastPrPlayheadLeft_ = -1.0f;
+        }
+        if (visible && left != lastPrPlayheadLeft_) {
+            lastPrPlayheadLeft_ = left;
+            prPlayhead_->SetProperty("left", std::to_string(static_cast<int>(left)) + "px");
+        }
+    }
+
+    if (autoEditorPlayhead_) {
+        const AutomationClip* clip = project_.findAutomationClip(autoEditTrack_, autoEditClip_);
+        const bool visible =
+            clip && position >= clip->startBeats - 1e-9 &&
+            position <= clip->startBeats + clip->lengthBeats + 1e-9;
+        const float left =
+            visible ? static_cast<float>((position - clip->startBeats) * autoEditPxPerBeat_) : -1.0f;
+        if (visible != aePlayheadVisible_) {
+            aePlayheadVisible_ = visible;
+            autoEditorPlayhead_->SetClass("hidden", !visible);
+            lastAePlayheadLeft_ = -1.0f;
+        }
+        if (visible && left != lastAePlayheadLeft_) {
+            lastAePlayheadLeft_ = left;
+            autoEditorPlayhead_->SetProperty("left", std::to_string(static_cast<int>(left)) + "px");
+        }
+    }
+}
+
+void App::beginEditorSeek(float mouse_x, bool automation) {
+    editorSeekAuto_ = automation;
+    updateEditorSeek(mouse_x);
+    dragMode_ = DragMode::EditorSeek;
+}
+
+void App::updateEditorSeek(float mouse_x) {
+    if (editorSeekAuto_) {
+        if (!autoEditorGrid_ || autoEditClip_ == 0) return;
+        const AutomationClip* clip = project_.findAutomationClip(autoEditTrack_, autoEditClip_);
+        if (!clip || autoEditPxPerBeat_ <= 0.0) return;
+        const double local =
+            (mouse_x - autoEditorGrid_->GetAbsoluteLeft()) / autoEditPxPerBeat_;
+        project_.transport().positionBeats.store(
+            clip->startBeats + std::clamp(local, 0.0, std::max(0.0, clip->lengthBeats)));
+        return;
+    }
+
+    if (!prGrid_ || pianoClip_ == 0 || prPixelsPerBeat_ <= 0.0) return;
+    const Clip* clip = project_.findClip(pianoTrack_, pianoClip_);
+    if (!clip) return;
+    const double local = (mouse_x - prGrid_->GetAbsoluteLeft()) / prPixelsPerBeat_;
+    project_.transport().positionBeats.store(
+        clip->startBeats + std::clamp(local, 0.0, prTotalBeats_));
+}
+
 void App::clearLoop() {
     Transport& transport = project_.transport();
     transport.loopEnabled.store(false);
@@ -2410,12 +2484,24 @@ void App::buildPianoRoll() {
         prGrid_->AppendChild(std::move(element));
     }
 
+    {
+        Rml::ElementPtr head = document_->CreateElement("div");
+        head->SetClass("pr-playhead", true);
+        head->SetId("pr-playhead");
+        head->AddEventListener("mousedown", this);
+        prPlayhead_ = head.get();
+        prGrid_->AppendChild(std::move(head));
+        lastPrPlayheadLeft_ = -1.0f;
+        prPlayheadVisible_ = false;
+    }
+
     if (prScroll_) {
         prScroll_->SetScrollTop(prevTop);
         prScroll_->SetScrollLeft(prevLeft);
     }
     if (prKeys_) prKeys_->SetScrollTop(prevTop);
     if (prRuler_) prRuler_->SetScrollLeft(prevLeft);
+    updateEditorPlayheads();
 }
 
 void App::refreshNoteSelection() {
@@ -4384,11 +4470,23 @@ void App::buildAutomationEditor() {
         autoEditorGrid_->AppendChild(std::move(dot));
     }
 
+    {
+        Rml::ElementPtr head = document_->CreateElement("div");
+        head->SetClass("ae-playhead", true);
+        head->SetId("ae-playhead");
+        head->AddEventListener("mousedown", this);
+        autoEditorPlayhead_ = head.get();
+        autoEditorGrid_->AppendChild(std::move(head));
+        lastAePlayheadLeft_ = -1.0f;
+        aePlayheadVisible_ = false;
+    }
+
     if (autoEditorScroll_) {
         autoEditorScroll_->SetScrollLeft(prevLeft);
         autoEditorScroll_->SetScrollTop(prevTop);
         if (autoEditorRuler_) autoEditorRuler_->SetScrollLeft(prevLeft);
     }
+    updateEditorPlayheads();
 }
 
 void App::handleAutomationGridDoubleClick(float mouse_x, float mouse_y) {
@@ -5264,6 +5362,16 @@ void App::ProcessEvent(Rml::Event& event) {
             beginBoxSelect(mouse_x, mouse_y);
             return;
         }
+        if (id == "pr-ruler" || id == "pr-playhead") {
+            beginEditorSeek(mouse_x, false);
+            event.StopPropagation();
+            return;
+        }
+        if (id == "ae-ruler" || id == "ae-playhead") {
+            beginEditorSeek(mouse_x, true);
+            event.StopPropagation();
+            return;
+        }
         if (id == "ruler") {
             // Don't stop propagation: RmlUi only emits a following dblclick if
             // the mousedown was not consumed (needed to clear the loop).
@@ -5450,6 +5558,9 @@ void App::ProcessEvent(Rml::Event& event) {
         } else if (dragMode_ == DragMode::Loop) {
             updateLoopDrag(move_x);
             event.StopPropagation();
+        } else if (dragMode_ == DragMode::EditorSeek) {
+            updateEditorSeek(move_x);
+            event.StopPropagation();
         } else if (dragMode_ != DragMode::None) {
             const bool alt = event.GetParameter<int>("alt_key", 0) != 0;
             updateDrag(move_x, move_y, !alt);
@@ -5499,6 +5610,11 @@ void App::ProcessEvent(Rml::Event& event) {
         }
         if (dragMode_ == DragMode::Loop) {
             endLoopDrag();
+            event.StopPropagation();
+            return;
+        }
+        if (dragMode_ == DragMode::EditorSeek) {
+            dragMode_ = DragMode::None;
             event.StopPropagation();
             return;
         }

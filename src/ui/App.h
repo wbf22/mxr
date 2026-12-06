@@ -72,7 +72,8 @@ private:
         TimelineSelect,
         TimelineScroll,
         WindowMove,
-        Loop
+        Loop,
+        EditorSeek
     };
     enum class SlotMode { None, Source, Plugins };
 
@@ -232,6 +233,11 @@ private:
     void openPianoRoll(TrackId track_id, ClipId clip_id);
     void closePianoRoll();
     void buildPianoRoll();
+    // Playhead lines in the piano roll / automation editors, driven by and
+    // seeking the shared transport position.
+    void updateEditorPlayheads();
+    void beginEditorSeek(float mouse_x, bool automation);
+    void updateEditorSeek(float mouse_x);
     void handleGridDoubleClick(Rml::Element* target, float mouse_x, float mouse_y);
     void beginNoteDrag(const Rml::String& element_id, float mouse_x, float mouse_y, int edge);
     void updateNoteDrag(float mouse_x, float mouse_y);
@@ -305,6 +311,9 @@ private:
     Rml::Element* prScroll_ = nullptr;
     Rml::Element* prRuler_ = nullptr;
     Rml::Element* prRulerContent_ = nullptr;
+    Rml::Element* prPlayhead_ = nullptr;
+    bool prPlayheadVisible_ = false;
+    float lastPrPlayheadLeft_ = -1.0f;
     Rml::Element* prGridSelect_ = nullptr;
     bool prCenterPending_ = false;
     int prCenterPitch_ = 60;
@@ -463,6 +472,9 @@ private:
     Rml::Element* autoEditorGrid_ = nullptr;
     Rml::Element* autoEditorRuler_ = nullptr;
     Rml::Element* autoEditorRulerContent_ = nullptr;
+    Rml::Element* autoEditorPlayhead_ = nullptr;
+    bool aePlayheadVisible_ = false;
+    float lastAePlayheadLeft_ = -1.0f;
     Rml::Element* autoEditorScroll_ = nullptr;
     Rml::Element* autoEditorTitle_ = nullptr;
     TrackId autoEditTrack_ = 0;
@@ -500,6 +512,7 @@ private:
     Rml::Element* masterLane_ = nullptr;
 
     DragMode dragMode_ = DragMode::None;
+    bool editorSeekAuto_ = false;
 
     TrackId dragTrack_ = 0;
     ClipId dragClip_ = 0;

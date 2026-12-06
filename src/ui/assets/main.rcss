@@ -1195,6 +1195,15 @@ scrollbarcorner {
 	border: 1dp #fff3c4;
 }
 
+.pr-playhead {
+	position: absolute;
+	top: 0;
+	bottom: 0;
+	width: 2dp;
+	background: #ff5c5c;
+	z-index: 5;
+}
+
 .note-handle {
 	position: absolute;
 	top: 0;
@@ -1411,6 +1420,15 @@ scrollbarcorner {
 	top: 3dp;
 	font-size: 10dp;
 	color: #8b90a6;
+}
+
+.ae-playhead {
+	position: absolute;
+	top: 0;
+	bottom: 0;
+	width: 2dp;
+	background: #ff5c5c;
+	z-index: 5;
 }
 
 .ae-vline {
