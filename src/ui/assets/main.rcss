@@ -507,6 +507,7 @@ button.primary:hover {
 	top: 0;
 	width: 100%;
 	height: 100%;
+	pointer-events: none;
 }
 
 .clip-label {
@@ -1233,23 +1234,6 @@ scrollbarcorner {
 	width: 2dp;
 	background: #ff5c5c;
 	z-index: 5;
-}
-
-.note-handle {
-	position: absolute;
-	top: 0;
-	height: 100%;
-	width: 6dp;
-	cursor: resize;
-	z-index: 2;
-}
-
-.note-handle.left {
-	left: 0;
-}
-
-.note-handle.right {
-	right: 0;
 }
 
 .note-select-box {

@@ -485,7 +485,6 @@ bool App::init() {
     routeList_ = document_->GetElementById("route-list");
     exportDialog_ = document_->GetElementById("export-dialog");
     exportModal_ = document_->GetElementById("export-modal");
-    exportProgressRow_ = document_->GetElementById("ex-progress-row");
     exportProgressFill_ = document_->GetElementById("ex-progress-fill");
     contextMenu_ = document_->GetElementById("context-menu");
     toast_ = document_->GetElementById("toast");
@@ -563,7 +562,7 @@ void App::shutdown() {
     routeWindow_ = routeList_ = nullptr;
     exportDialog_ = nullptr;
     exportModal_ = nullptr;
-    exportProgressRow_ = exportProgressFill_ = nullptr;
+    exportProgressFill_ = nullptr;
     exportSession_.reset();
     exporting_ = false;
     selectedHeader_ = nullptr;
@@ -1485,7 +1484,7 @@ void App::zoomPianoRoll(double factor, double anchor_client_x) {
     const double anchorBeat = anchorX / oldScale;
 
     prPixelsPerBeat_ = newScale;
-    buildPianoRoll();
+    layoutPianoRoll();
 
     if (prScroll_) {
         const float target = static_cast<float>(anchorBeat * newScale - anchorX);
@@ -2477,6 +2476,12 @@ void App::buildPianoRoll() {
 
     prKeys_->SetInnerRML("");
     prGrid_->SetInnerRML("");
+    prNoteElements_.clear();
+    prNoteSpans_.clear();
+    prRulerLabels_.clear();
+    prVlines_.clear();
+    prBarLines_.clear();
+    cursorNoteElement_ = nullptr;
     prGrid_->SetProperty("width", px(prTotalBeats_ * prPixelsPerBeat_));
     prGrid_->SetProperty("height", px(kPrRows * prRowHeight_));
 
@@ -2489,6 +2494,7 @@ void App::buildPianoRoll() {
             label->SetClass("pr-bar-label", true);
             label->SetProperty("left", px(local * prPixelsPerBeat_ + 3));
             label->SetInnerRML(std::to_string(mark.second));
+            prRulerLabels_.emplace_back(local, label.get());
             prRulerContent_->AppendChild(std::move(label));
         }
     }
@@ -2508,6 +2514,7 @@ void App::buildPianoRoll() {
         Rml::ElementPtr line = document_->CreateElement("div");
         line->SetClass("pr-vline", true);
         line->SetProperty("left", px(beat * prPixelsPerBeat_));
+        prVlines_.emplace_back(beat, line.get());
         prGrid_->AppendChild(std::move(line));
     }
     for (const auto& mark : barMarks) {
@@ -2516,6 +2523,7 @@ void App::buildPianoRoll() {
         line->SetClass("pr-vline", true);
         line->SetClass("bar", true);
         line->SetProperty("left", px(local * prPixelsPerBeat_));
+        prBarLines_.emplace_back(local, line.get());
         prGrid_->AppendChild(std::move(line));
     }
 
@@ -2536,21 +2544,8 @@ void App::buildPianoRoll() {
         element->SetProperty("width", px(note.lengthBeats * prPixelsPerBeat_));
         element->SetProperty("height", px(prRowHeight_ - 1.0));
         element->AddEventListener("mousedown", this);
-
-        Rml::ElementPtr left = document_->CreateElement("div");
-        left->SetClass("note-handle", true);
-        left->SetClass("left", true);
-        left->SetId("notel:" + std::to_string(note.id));
-        left->AddEventListener("mousedown", this);
-        element->AppendChild(std::move(left));
-
-        Rml::ElementPtr right = document_->CreateElement("div");
-        right->SetClass("note-handle", true);
-        right->SetClass("right", true);
-        right->SetId("noter:" + std::to_string(note.id));
-        right->AddEventListener("mousedown", this);
-        element->AppendChild(std::move(right));
-
+        prNoteElements_[note.id] = element.get();
+        prNoteSpans_[note.id] = {note.startBeats, note.lengthBeats};
         prGrid_->AppendChild(std::move(element));
     }
 
@@ -2574,21 +2569,48 @@ void App::buildPianoRoll() {
     updateEditorPlayheads();
 }
 
+void App::layoutPianoRoll() {
+    if (!prGrid_) return;
+    const Clip* clip = project_.findClip(pianoTrack_, pianoClip_);
+    if (!clip) return;
+
+    const double gridWidth = prTotalBeats_ * prPixelsPerBeat_;
+    prGrid_->SetProperty("width", px(gridWidth));
+    if (prRulerContent_) prRulerContent_->SetProperty("width", px(gridWidth));
+
+    for (const auto& entry : prRulerLabels_) {
+        entry.second->SetProperty("left", px(entry.first * prPixelsPerBeat_ + 3));
+    }
+    for (const auto& entry : prVlines_) {
+        entry.second->SetProperty("left", px(entry.first * prPixelsPerBeat_));
+    }
+    for (const auto& entry : prBarLines_) {
+        entry.second->SetProperty("left", px(entry.first * prPixelsPerBeat_));
+    }
+    for (const MidiNote& note : clip->notes) {
+        updateNoteElement(note.id, note);
+    }
+    updateEditorPlayheads();
+}
+
 void App::refreshNoteSelection() {
     if (prGrid_ == nullptr) return;
     const Clip* clip = project_.findClip(pianoTrack_, pianoClip_);
     if (!clip) return;
     for (const MidiNote& note : clip->notes) {
-        if (Rml::Element* element =
-                document_->GetElementById("note:" + std::to_string(note.id))) {
-            element->SetClass("selected", selectedNotes_.count(note.id) > 0);
+        auto it = prNoteElements_.find(note.id);
+        if (it == prNoteElements_.end() || it->second == nullptr) continue;
+        const bool selected = selectedNotes_.count(note.id) > 0;
+        if (it->second->IsClassSet("selected") != selected) {
+            it->second->SetClass("selected", selected);
         }
     }
 }
 
 void App::updateNoteElement(std::uint64_t note_id, const MidiNote& note) {
-    Rml::Element* element = document_->GetElementById("note:" + std::to_string(note_id));
-    if (!element) return;
+    auto it = prNoteElements_.find(note_id);
+    if (it == prNoteElements_.end() || it->second == nullptr) return;
+    Rml::Element* element = it->second;
     element->SetProperty("left", px(note.startBeats * prPixelsPerBeat_));
     element->SetProperty("top", px((kPrHighNote - note.pitch) * prRowHeight_));
     element->SetProperty("width", px(std::max(2.0, note.lengthBeats * prPixelsPerBeat_)));
@@ -2761,6 +2783,35 @@ double App::gridBeatsForLabel(const Rml::String& label) {
     return 0.25;
 }
 
+int App::noteEdgeAt(const MidiNote& note, float mouse_x) const {
+    return noteEdgeModeForSpan(note.startBeats, note.lengthBeats, mouse_x);
+}
+
+int App::noteEdgeModeForSpan(double startBeats, double lengthBeats, float mouse_x) const {
+    if (prGrid_ == nullptr) return 0;
+    const double localX = mouse_x - prGrid_->GetAbsoluteLeft();
+    const double noteLeft = startBeats * prPixelsPerBeat_;
+    const double noteWidth = std::max(1.0, lengthBeats * prPixelsPerBeat_);
+    const double threshold = std::min(8.0 * uiScale_, noteWidth * 0.5);
+    if (localX - noteLeft <= threshold) return 1;
+    if (noteLeft + noteWidth - localX <= threshold) return 2;
+    return 0;
+}
+
+int App::noteEdgeModeForId(const Rml::String& element_id, float mouse_x) const {
+    const std::size_t colon = element_id.find(':');
+    if (colon == Rml::String::npos) return 0;
+    std::uint64_t noteId = 0;
+    try {
+        noteId = std::stoull(element_id.substr(colon + 1));
+    } catch (...) {
+        return 0;
+    }
+    auto it = prNoteSpans_.find(noteId);
+    if (it == prNoteSpans_.end()) return 0;
+    return noteEdgeModeForSpan(it->second.first, it->second.second, mouse_x);
+}
+
 void App::applyGridDivision(const Rml::String& label) {
     prGridLabel_ = label;
     prGridBeats_ = gridBeatsForLabel(label);
@@ -2789,6 +2840,10 @@ void App::beginNoteDrag(const Rml::String& element_id, float mouse_x, float mous
         }
     }
     if (!note) return;
+
+    if (edge < 0) {
+        edge = noteEdgeAt(*note, mouse_x);
+    }
 
     if (edge == 0) {
         if (!selectedNotes_.count(noteId)) {
@@ -2937,21 +2992,24 @@ void App::updateBoxSelect(float mouse_x, float mouse_y) {
 
     if (!boxMoved_) return;
 
-    std::set<std::uint64_t> selection = boxBaseSelection_;
+    selectedNotes_ = boxBaseSelection_;
     const Clip* clip = project_.findClip(pianoTrack_, pianoClip_);
     if (clip) {
         for (const MidiNote& note : clip->notes) {
             const double nx = note.startBeats * prPixelsPerBeat_;
             const double ny = (kPrHighNote - note.pitch) * prRowHeight_;
             const double nw = note.lengthBeats * prPixelsPerBeat_;
-            if (nx < left + width && nx + nw > left && ny < top + height &&
-                ny + prRowHeight_ > top) {
-                selection.insert(note.id);
+            const bool enclosed = nx < left + width && nx + nw > left && ny < top + height &&
+                                  ny + prRowHeight_ > top;
+            if (enclosed) selectedNotes_.insert(note.id);
+            const bool selected = enclosed || boxBaseSelection_.count(note.id) > 0;
+            auto it = prNoteElements_.find(note.id);
+            if (it != prNoteElements_.end() && it->second != nullptr &&
+                it->second->IsClassSet("selected") != selected) {
+                it->second->SetClass("selected", selected);
             }
         }
     }
-    selectedNotes_ = std::move(selection);
-    refreshNoteSelection();
 }
 
 void App::endBoxSelect() {
@@ -4261,7 +4319,10 @@ void App::renderAutomationCurve(Rml::Element* container, const AutomationClip& c
     };
 
     // Polyline sampled across the strip, matching the live recording line.
-    constexpr double kStep = 3.0;
+    // Bound the segment count so a long/zoomed strip cannot flood the DOM.
+    constexpr double kMinStep = 3.0;
+    constexpr double kMaxSegments = 256.0;
+    const double kStep = std::max(kMinStep, width / kMaxSegments);
     double prevX = 0.0;
     double prevY = yFor(evaluateAutomation(clip.points, clip.startBeats, min_value));
     for (double x = kStep; x <= width + 1e-6; x += kStep) {
@@ -4821,7 +4882,15 @@ void App::selectAutomation(TrackId track_id, AutomationClipId clip_id, bool addi
 void App::buildClipContent(Rml::Element* content, const Clip& clip) {
     if (clip.type == ClipType::Midi) {
         const double clipLen = std::max(clip.lengthBeats, 0.001);
+        // Each note becomes a DOM element; a dense clip would otherwise flood
+        // the timeline (and every relayout/hit test). Sample down to a bound.
+        constexpr std::size_t kMaxPreviewNotes = 256;
+        const std::size_t count = clip.notes.size();
+        const std::size_t stride =
+            count > kMaxPreviewNotes ? (count + kMaxPreviewNotes - 1) / kMaxPreviewNotes : 1;
+        std::size_t index = 0;
         for (const MidiNote& note : clip.notes) {
+            if (stride > 1 && (index++ % stride) != 0) continue;
             const double noteStart = std::clamp(note.startBeats, 0.0, clipLen);
             const double noteEnd = std::clamp(note.startBeats + note.lengthBeats, 0.0, clipLen);
             if (noteEnd - noteStart <= 1e-6) continue;
@@ -5400,18 +5469,11 @@ void App::ProcessEvent(Rml::Event& event) {
             event.StopPropagation();
             return;
         }
-        if (id.rfind("notel:", 0) == 0) {
-            beginNoteDrag(id, mouse_x, mouse_y, 1);
-            event.StopPropagation();
-            return;
-        }
-        if (id.rfind("noter:", 0) == 0) {
-            beginNoteDrag(id, mouse_x, mouse_y, 2);
-            event.StopPropagation();
-            return;
-        }
         if (id.rfind("note:", 0) == 0) {
-            beginNoteDrag(id, mouse_x, mouse_y, 0);
+            // The note is a single element (no per-edge handle children, which
+            // would triple the piano roll's DOM). beginNoteDrag decides move
+            // vs. resize from the cursor position.
+            beginNoteDrag(id, mouse_x, mouse_y, -1);
             event.StopPropagation();
             return;
         }
@@ -5639,6 +5701,19 @@ void App::ProcessEvent(Rml::Event& event) {
         } else if (dragMode_ != DragMode::None) {
             const bool alt = event.GetParameter<int>("alt_key", 0) != 0;
             updateDrag(move_x, move_y, !alt);
+        } else if (Rml::Element* target = event.GetTargetElement()) {
+            // Show the resize cursor when hovering a note's edge. The handles
+            // that used to do this per-element are gone (they tripled the
+            // note DOM), so drive the cursor from the pointer position.
+            const Rml::String& target_id = target->GetId();
+            if (target_id.rfind("note:", 0) == 0) {
+                const bool resize = noteEdgeModeForId(target_id, move_x) != 0;
+                if (target != cursorNoteElement_ || resize != cursorNoteResize_) {
+                    target->SetProperty("cursor", resize ? "resize" : "move");
+                    cursorNoteElement_ = target;
+                    cursorNoteResize_ = resize;
+                }
+            }
         }
     } else if (type == "mouseup") {
         releaseKeyboardNotes();

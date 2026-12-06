@@ -5,6 +5,7 @@
 #include <memory>
 #include <set>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -236,6 +237,7 @@ private:
     void openPianoRoll(TrackId track_id, ClipId clip_id);
     void closePianoRoll();
     void buildPianoRoll();
+    void layoutPianoRoll();
     // Playhead lines in the piano roll / automation editors, driven by and
     // seeking the shared transport position.
     void updateEditorPlayheads();
@@ -243,6 +245,9 @@ private:
     void updateEditorSeek(float mouse_x);
     void handleGridDoubleClick(Rml::Element* target, float mouse_x, float mouse_y);
     void beginNoteDrag(const Rml::String& element_id, float mouse_x, float mouse_y, int edge);
+    int noteEdgeAt(const MidiNote& note, float mouse_x) const;
+    int noteEdgeModeForSpan(double startBeats, double lengthBeats, float mouse_x) const;
+    int noteEdgeModeForId(const Rml::String& element_id, float mouse_x) const;
     void updateNoteDrag(float mouse_x, float mouse_y);
     void endNoteDrag();
     void updateNoteElement(std::uint64_t note_id, const MidiNote& note);
@@ -323,6 +328,16 @@ private:
     double prTotalBeats_ = 16.0;
     double prGridBeats_ = 0.25;
     Rml::String prGridLabel_ = "1/16";
+
+    // Piano-roll elements that move when the horizontal scale changes. Cached so
+    // zooming can relayout in place instead of rebuilding the whole editor.
+    std::unordered_map<std::uint64_t, Rml::Element*> prNoteElements_;
+    std::unordered_map<std::uint64_t, std::pair<double, double>> prNoteSpans_;
+    std::vector<std::pair<double, Rml::Element*>> prRulerLabels_;
+    std::vector<std::pair<double, Rml::Element*>> prVlines_;
+    std::vector<std::pair<double, Rml::Element*>> prBarLines_;
+    Rml::Element* cursorNoteElement_ = nullptr;
+    bool cursorNoteResize_ = false;
 
     std::set<std::uint64_t> selectedNotes_;
 
@@ -439,7 +454,6 @@ private:
 
     Rml::Element* exportDialog_ = nullptr;
     Rml::Element* exportModal_ = nullptr;
-    Rml::Element* exportProgressRow_ = nullptr;
     Rml::Element* exportProgressFill_ = nullptr;
     std::string exportPath_;
     std::unique_ptr<ExportSession> exportSession_;
