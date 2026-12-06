@@ -19,6 +19,8 @@ Known Limitations
 - only VST3 and Clap plugins are supported currently
 - only runs on Linux and Mac so far
 
+![](screenshot.png)
+
 If you really like mxr and would like to support us here's our github sponsers link https://github.com/sponsors/wbf22
 
 
@@ -49,11 +51,18 @@ After doing so you can click on the source or 'add plugin' button on a track, an
 
 Here are some of the most useful tips that you'll want to know
 - **setup midi and audio devices**: the drop downs at the top allow you to select your preferred device. These are automatically deiscovered by MXR on startup. If you don't see a device just restart MXR
-- **duplicating clips**: select one and hit shift+d
+- **duplicating clips**: select one or click and drag to select multiple, then hit `shift+d`
 - **edit midi**: double click a midi clip
 - **trim clips**: grab either end of a clip and click and drag to trim it
-- **record**: hit the 'rec' button on a track
-- **track routing**: by default all tracks route into master at the top, but you can modify track routing by hitting the 'mix' button at the top
+- **record**: hit the `rec` button on a track, or `r` with a track selected
+- **open a plugin**: hit the open button on a plugin or insturment in the track header
+- **looping**: you can loop a section of a song by click and dragging on the measure bar at the top of the timeline. Double click the loop to remove it
+- **mute/solo**: mute or solo a track by hitting the `m` or `s` buttons on the track header
+- **change time signature**: drag the line on the timeline to where you want to make the time signature change (or to the beginning if you just want to change the starting time signature) and change the dropdown by `time` at the top. To get rid of it later, go to the same spot and change it to the same time signature as the measures before it
+- **change tempo**: drag the line on the timeline to where you want to make the tempo change (or to the beginning if you just want to change the starting tempo) and change the dropdown by `tempo` at the top. To get rid of it later, go to the same spot and change it to the same tempo as the measures before it
+- **count in**: you can have a count in before recording by enabling the metronome. It will count in a measure before your current position on the timeline before starting. To record without a count in you have to disable the metronome. 
+- **track routing**: by default all tracks route into master at the top, but you can modify track routing by hitting the `mix` button at the top
+- **audio routing**: you can record from multiple channels in an audio device by hitting the `route` button and selecting an input channel for different tracks. When you hit record on any track after that, input from assigned channels will record on the respective tracks. 
 
 ## Building
 

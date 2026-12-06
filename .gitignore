@@ -15,3 +15,4 @@ _CPack_Packages/
 tests/saves/
 tests/test_save/
 .ai_data_config
+src.zip

@@ -4,7 +4,7 @@ cmake_minimum_required(VERSION 3.24)
 # compatibility with CMake < 3.5, which CMake 4 rejects. Allow them.
 set(CMAKE_POLICY_VERSION_MINIMUM 3.5 CACHE STRING "" FORCE)
 
-project(mxr VERSION 0.1.0 LANGUAGES C CXX)
+project(mxr VERSION 0.1.1 LANGUAGES C CXX)
 
 # The VST3 hosting shim (module_mac.mm) is Objective-C++; enable the language
 # up front so its compile rules are available when we add that source.
