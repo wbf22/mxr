@@ -561,6 +561,44 @@ void Engine::releaseNotesAcrossLoop(const RenderPlan& plan,
     }
 }
 
+void Engine::queueNoteOffsForRemovedNotes(const RenderPlan& previous, const RenderPlan& next) {
+    const double now = project_.transport().positionBeats.load(std::memory_order_relaxed);
+    for (const auto& oldTrack : previous.tracks) {
+        AudioNode* node = oldTrack->instrument;
+        if (!node) continue;
+
+        const RenderTrack* newTrack = nullptr;
+        for (const auto& candidate : next.tracks) {
+            if (candidate->id == oldTrack->id) {
+                newTrack = candidate.get();
+                break;
+            }
+        }
+
+        for (const RenderMidiNote& note : oldTrack->notes) {
+            const double noteEnd = note.startBeats + note.lengthBeats;
+            if (note.startBeats > now || now >= noteEnd) continue; // not sounding now
+
+            // A matching note on the same instrument is still sounding, so leave
+            // it alone; a moved/reassigned note no longer maps to this voice.
+            bool stillSounding = false;
+            if (newTrack && newTrack->instrument == node) {
+                for (const RenderMidiNote& n : newTrack->notes) {
+                    if (n.pitch == note.pitch &&
+                        std::fabs(n.startBeats - note.startBeats) < 1e-6 &&
+                        std::fabs(n.lengthBeats - note.lengthBeats) < 1e-6) {
+                        stillSounding = true;
+                        break;
+                    }
+                }
+            }
+            if (stillSounding) continue;
+
+            pendingNoteOffs_.push(QueuedNoteOff{node, note.pitch});
+        }
+    }
+}
+
 void Engine::buildMetronomeClicks() {
     const int length = std::max(1, static_cast<int>(sampleRate_ * 0.045));
     auto fill = [&](std::vector<float>& buffer, double frequency, float gain) {
@@ -638,6 +676,18 @@ void Engine::render(float* interleaved, int channels, int frames) {
     audioBlocks_.fetch_add(1, std::memory_order_release);
     liveMidiCount_ = monitorMidi_.pop(liveMidi_, 64);
     liveMidiCount_ += localMidi_.pop(liveMidi_ + liveMidiCount_, 64 - liveMidiCount_);
+
+    // Note-offs queued by control-thread plan edits (e.g. deleting a clip while
+    // playing) so removed notes stop immediately instead of hanging.
+    QueuedNoteOff queuedOffs[64];
+    const int queuedCount = pendingNoteOffs_.pop(queuedOffs, 64);
+    for (int i = 0; i < queuedCount; ++i) {
+        MidiEvent e;
+        e.type = MidiEvent::Type::NoteOff;
+        e.pitch = queuedOffs[i].pitch;
+        e.velocity = 0.0f;
+        queuedOffs[i].node->processMidi(ProcessContext{}, &e, 1);
+    }
 
     Transport& transport = project_.transport();
     if (!transport.playing.load()) {
@@ -991,6 +1041,10 @@ void Engine::rebuildPlan(const Project& project) {
 
     applyTrackStates(*next, project);
 
+    const RenderPlan* previous = plan_.load(std::memory_order_acquire);
+    if (previous && project.transport().playing.load(std::memory_order_relaxed)) {
+        queueNoteOffsForRemovedNotes(*previous, *next);
+    }
     const RenderPlan* old = plan_.exchange(next, std::memory_order_acq_rel);
     const std::uint64_t generation = audioBlocks_.load(std::memory_order_acquire);
     if (old) {

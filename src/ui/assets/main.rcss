@@ -578,7 +578,7 @@ button.primary:hover {
 	position: absolute;
 	top: 28dp;
 	bottom: 0;
-	background-color: rgba(90, 150, 255, 0.16);
+	background-color: rgba(90, 150, 255, 41);
 	border-left: 1dp #6aa0ff;
 	border-right: 1dp #6aa0ff;
 	pointer-events: none;
@@ -588,7 +588,7 @@ button.primary:hover {
 	position: absolute;
 	top: 0;
 	height: 28dp;
-	background-color: rgba(90, 150, 255, 0.28);
+	background-color: rgba(90, 150, 255, 71);
 	border-left: 1dp #6aa0ff;
 	border-right: 1dp #6aa0ff;
 	pointer-events: none;
@@ -1214,14 +1214,14 @@ scrollbarcorner {
 
 .note-select-box {
 	position: absolute;
-	background-color: rgba(74, 104, 200, 0.2);
+	background-color: rgba(74, 104, 200, 51);
 	border: 1dp #ffd166;
 	z-index: 5;
 }
 
 .clip-select-box {
 	position: absolute;
-	background-color: rgba(74, 104, 200, 0.2);
+	background-color: rgba(74, 104, 200, 51);
 	border: 1dp #ffd166;
 	z-index: 5;
 }
@@ -1273,7 +1273,7 @@ scrollbarcorner {
 	width: 6dp;
 	cursor: resize;
 	z-index: 2;
-	background: rgba(58, 91, 208, 0.5);
+	background: rgba(58, 91, 208, 128);
 }
 
 .auto-handle.left {

@@ -230,6 +230,11 @@ private:
     // `loopEndSeconds` so they do not hang when playback jumps back.
     void releaseNotesAcrossLoop(const RenderPlan& plan, const std::vector<TempoChange>& tempoMap,
                                 double loopEndSeconds);
+    // After a plan change (a clip/note removed, moved, or reassigned while
+    // playing), queues note-offs for notes that were sounding under the old plan
+    // but are gone from the new one, so they do not hang until transport stop.
+    // Control thread only; the audio thread sends the queued events.
+    void queueNoteOffsForRemovedNotes(const RenderPlan& previous, const RenderPlan& next);
     void startMidiInput();
 
     // Metronome: two pre-rendered clicks (accented downbeat and regular beat)
@@ -271,6 +276,15 @@ private:
     std::atomic<TrackId> recordingTrack_{0};
     MidiEvent liveMidi_[64];
     int liveMidiCount_ = 0;
+
+    // Targeted note-offs from a plan edit, delivered to a specific instrument
+    // (control thread -> audio thread). AudioNode pointers stay valid because
+    // plugin instances outlive their plan slots.
+    struct QueuedNoteOff {
+        AudioNode* node;
+        int pitch;
+    };
+    SpscQueue<QueuedNoteOff, 256> pendingNoteOffs_;
 
     // Audio capture/recording. The capture callback runs on the input device's
     // audio thread and pushes into `audioRecordQueue_`; the control thread
