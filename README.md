@@ -74,6 +74,12 @@ Build from source with the helper script (it installs system dependencies on the
 ```
 
 
+## License
+
+MXR is licensed under the GNU General Public License v3.0 (see [LICENSE](LICENSE)).
+This is required because the app links the Steinberg VST3 SDK, which is
+GPLv3-or-proprietary dual licensed and used here under GPLv3.
+
 ## Credits
 
 We used a few tools and open source libraries to create mxr, so we wanted to say thanks and mention them:

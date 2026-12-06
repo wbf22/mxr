@@ -943,6 +943,25 @@ scrollbarcorner {
 	color: #9aa0b5;
 }
 
+.ex-sponsor {
+	flex-direction: column;
+	align-items: flex-start;
+}
+
+.ex-sponsor button {
+	margin-top: 6dp;
+}
+
+button.sponsor-btn {
+	background: #d63384;
+	border: 1dp #e56aa5;
+	color: #ffffff;
+}
+
+button.sponsor-btn:hover {
+	background: #e04a95;
+}
+
 #ex-progress {
 	position: relative;
 	flex: 1;

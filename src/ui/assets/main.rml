@@ -117,6 +117,10 @@
 				<span id="ex-status" class="ex-status"></span>
 				<button class="primary" data-event-click="export_confirm">Export</button>
 			</div>
+			<div class="ex-row ex-sponsor">
+				<span class="muted">Hope you liked MXR! If you'd like to support us you can do so here</span>
+				<button class="sponsor-btn" data-event-click="export_sponsor">Sponsor</button>
+			</div>
 		</div>
 	</div>
 	<div id="keyboard" class="hidden">

@@ -130,6 +130,18 @@ std::string pct(double value) {
     return buffer;
 }
 
+void openExternalUrl(const std::string& url) {
+#if defined(_WIN32)
+    const std::string command = "start \"\" \"" + url + "\"";
+#elif defined(__APPLE__)
+    const std::string command = "open \"" + url + "\"";
+#else
+    const std::string command = "xdg-open \"" + url + "\" >/dev/null 2>&1 &";
+#endif
+    const int result = std::system(command.c_str());
+    (void)result;
+}
+
 // Sizes a text control to just fit `sample` (the widest content it will hold),
 // plus a little padding. Returns false while the element's font is not resolved
 // yet, so the caller can retry on a later frame.
@@ -432,6 +444,10 @@ bool App::init() {
     constructor.BindEventCallback(
         "export_confirm", [this](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
             runExport();
+        });
+    constructor.BindEventCallback(
+        "export_sponsor", [this](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
+            openExternalUrl("https://github.com/sponsors/wbf22");
         });
     constructor.BindEventCallback(
         "close_slot_window", [this](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
