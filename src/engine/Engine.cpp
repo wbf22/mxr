@@ -809,7 +809,7 @@ void Engine::render(float* interleaved, int channels, int frames) {
     transport.positionBeats.store(beats);
 }
 
-bool Engine::renderSong(double endBeats, const AudioSink& sink) {
+bool Engine::beginRenderSong(double endBeats, const AudioSink& sink) {
     const RenderPlan* plan = plan_.load(std::memory_order_acquire);
     if (!plan || endBeats <= 0.0) return false;
 
@@ -817,25 +817,47 @@ bool Engine::renderSong(double endBeats, const AudioSink& sink) {
         if (track->instrument) track->instrument->allNotesOff();
     }
 
-    const std::vector<TempoChange>& tempoMap = plan->tempoMap;
-    const double endSeconds = timeAt(tempoMap, endBeats);
-    const long long totalFrames = static_cast<long long>(std::llround(endSeconds * sampleRate_));
-    if (totalFrames <= 0) return false;
+    const double endSeconds = timeAt(plan->tempoMap, endBeats);
+    const double totalFrames = std::floor(endSeconds * sampleRate_ + 0.5);
+    if (totalFrames <= 0.0) return false;
 
-    std::vector<float> block(static_cast<std::size_t>(kScratchFrames) * kScratchChannels, 0.0f);
+    offlinePlan_ = plan;
+    offlineTotalFrames_ = totalFrames;
+    offlineRenderedFrames_ = 0.0;
+    offlineBeats_ = 0.0;
+    offlineSeconds_ = 0.0;
+    offlineSink_ = sink;
+    const std::size_t blockSamples =
+        static_cast<std::size_t>(kScratchFrames) * kScratchChannels;
+    if (offlineBlock_.size() < blockSamples) offlineBlock_.assign(blockSamples, 0.0f);
+    offlineActive_ = true;
+    return true;
+}
 
-    double beats = 0.0;
-    double seconds = 0.0;
+bool Engine::renderSongChunk(long long maxFrames) {
+    if (!offlineActive_ || !offlinePlan_) return true;
+    const RenderPlan& plan = *offlinePlan_;
+    const std::vector<TempoChange>& tempoMap = plan.tempoMap;
 
-    for (long long base = 0; base < totalFrames;) {
-        const double tempo = tempoAt(tempoMap, beats);
-        if (tempo <= 0.0) break;
+    long long budget = maxFrames;
+    while (budget > 0 && offlineRenderedFrames_ < offlineTotalFrames_) {
+        const double tempo = tempoAt(tempoMap, offlineBeats_);
+        if (tempo <= 0.0) {
+            // Give up on an invalid tempo map rather than spinning forever.
+            offlineRenderedFrames_ = offlineTotalFrames_;
+            break;
+        }
         const double framesPerBeat = sampleRate_ * 60.0 / tempo;
 
-        long long count = std::min<long long>(kScratchFrames, totalFrames - base);
-        const double nextChange = nextTempoChangeAt(tempoMap, beats);
+        long long count = std::min<long long>(
+            kScratchFrames,
+            static_cast<long long>(offlineTotalFrames_ - offlineRenderedFrames_));
+        count = std::min(count, budget);
+        // Keep each sub-block inside a single tempo region so the beat<->frame
+        // mapping stays linear across it.
+        const double nextChange = nextTempoChangeAt(tempoMap, offlineBeats_);
         if (nextChange < std::numeric_limits<double>::infinity()) {
-            const double framesToChange = (nextChange - beats) * framesPerBeat;
+            const double framesToChange = (nextChange - offlineBeats_) * framesPerBeat;
             if (framesToChange < static_cast<double>(count)) {
                 count = std::max<long long>(1, static_cast<long long>(std::ceil(framesToChange)));
             }
@@ -844,8 +866,9 @@ bool Engine::renderSong(double endBeats, const AudioSink& sink) {
 
         std::memset(masterScratch_[0].data(), 0, sizeof(float) * static_cast<std::size_t>(n));
         std::memset(masterScratch_[1].data(), 0, sizeof(float) * static_cast<std::size_t>(n));
-        std::memset(block.data(), 0, sizeof(float) * static_cast<std::size_t>(n) * kScratchChannels);
-        for (auto& bus : plan->buses) {
+        std::memset(offlineBlock_.data(), 0,
+                    sizeof(float) * static_cast<std::size_t>(n) * kScratchChannels);
+        for (auto& bus : plan.buses) {
             std::memset(bus.data(), 0, sizeof(float) * static_cast<std::size_t>(n));
             std::memset(bus.data() + kScratchFrames, 0,
                         sizeof(float) * static_cast<std::size_t>(n));
@@ -854,34 +877,47 @@ bool Engine::renderSong(double endBeats, const AudioSink& sink) {
         ProcessContext ctx;
         ctx.sampleRate = sampleRate_;
         ctx.blockSize = n;
-        ctx.positionBeats = beats;
+        ctx.positionBeats = offlineBeats_;
         ctx.beatsPerBlock = n / framesPerBeat;
         ctx.tempo = tempo;
-        ctx.samplePosition = seconds * sampleRate_;
+        ctx.samplePosition = offlineSeconds_ * sampleRate_;
         ctx.playing = true;
 
-        for (std::size_t index : plan->order) {
-            processTrack(*plan, index, tempoMap, seconds, n, ctx, /*renderTimeline=*/true,
+        for (std::size_t index : plan.order) {
+            processTrack(plan, index, tempoMap, offlineSeconds_, n, ctx, /*renderTimeline=*/true,
                          /*injectLiveMidi=*/false);
         }
 
-        ProcessContext masterCtx;
-        masterCtx.sampleRate = sampleRate_;
-        masterCtx.blockSize = n;
-        masterCtx.positionBeats = beats;
-        masterCtx.beatsPerBlock = n / framesPerBeat;
-        masterCtx.tempo = tempo;
-        masterCtx.samplePosition = seconds * sampleRate_;
-        masterCtx.playing = true;
-        applyMaster(plan, block.data(), kScratchChannels, n, masterCtx);
+        applyMaster(&plan, offlineBlock_.data(), kScratchChannels, n, ctx);
 
-        sink(block.data(), n);
+        if (offlineSink_) offlineSink_(offlineBlock_.data(), n);
 
-        base += count;
-        beats += count / framesPerBeat;
-        seconds += count / sampleRate_;
+        offlineRenderedFrames_ += n;
+        budget -= n;
+        offlineBeats_ += n / framesPerBeat;
+        offlineSeconds_ += n / sampleRate_;
     }
 
+    return offlineRenderedFrames_ >= offlineTotalFrames_;
+}
+
+void Engine::endRenderSong() {
+    offlineActive_ = false;
+    offlinePlan_ = nullptr;
+    offlineSink_ = nullptr;
+}
+
+float Engine::renderSongProgress() const {
+    if (!offlineActive_ || offlineTotalFrames_ <= 0.0) return 0.0f;
+    return static_cast<float>(
+        std::clamp(offlineRenderedFrames_ / offlineTotalFrames_, 0.0, 1.0));
+}
+
+bool Engine::renderSong(double endBeats, const AudioSink& sink) {
+    if (!beginRenderSong(endBeats, sink)) return false;
+    while (!renderSongChunk(std::numeric_limits<long long>::max())) {
+    }
+    endRenderSong();
     return true;
 }
 

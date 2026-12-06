@@ -117,6 +117,16 @@ public:
     using AudioSink = std::function<void(const float* interleaved, int frames)>;
     bool renderSong(double endBeats, const AudioSink& sink);
 
+    // Stepped variant of renderSong so the control thread can render in bounded
+    // slices and keep the UI responsive. beginRenderSong() starts a session (the
+    // device must already be stopped); renderSongChunk() renders up to
+    // `maxFrames` output frames and returns true when the song is finished;
+    // endRenderSong() tears the session down. renderSongProgress() reports 0..1.
+    bool beginRenderSong(double endBeats, const AudioSink& sink);
+    bool renderSongChunk(long long maxFrames);
+    void endRenderSong();
+    float renderSongProgress() const;
+
     // Whether a hosted plugin instance can open a native editor. Returns true
     // when the instance is not loaded yet (conservative; avoids hiding a valid
     // editor before the first rebuild).
@@ -304,6 +314,16 @@ private:
 
     std::vector<float> scratch_[kScratchChannels];
     std::vector<float> masterScratch_[kScratchChannels];
+
+    // Stepped offline render session state (control thread only).
+    bool offlineActive_ = false;
+    const RenderPlan* offlinePlan_ = nullptr;
+    double offlineTotalFrames_ = 0.0;
+    double offlineRenderedFrames_ = 0.0;
+    double offlineBeats_ = 0.0;
+    double offlineSeconds_ = 0.0;
+    std::vector<float> offlineBlock_;
+    AudioSink offlineSink_;
 
     std::vector<float> metroAccent_;
     std::vector<float> metroTick_;

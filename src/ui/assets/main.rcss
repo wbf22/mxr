@@ -885,6 +885,16 @@ scrollbarcorner {
 	z-index: 20;
 }
 
+#export-modal {
+	position: absolute;
+	left: 0;
+	top: 0;
+	right: 0;
+	bottom: 0;
+	background-color: rgba(0, 0, 0, 60);
+	z-index: 19;
+}
+
 #ex-header {
 	display: flex;
 	justify-content: space-between;
@@ -901,6 +911,10 @@ scrollbarcorner {
 	display: flex;
 	align-items: center;
 	margin-bottom: 8dp;
+}
+
+.ex-row.hidden {
+	display: none;
 }
 
 .ex-label {
@@ -926,6 +940,23 @@ scrollbarcorner {
 	flex: 1;
 	font-size: 11dp;
 	color: #9aa0b5;
+}
+
+#ex-progress {
+	position: relative;
+	flex: 1;
+	height: 10dp;
+	background: #10121a;
+	border: 1dp #3a3f52;
+}
+
+#ex-progress-fill {
+	position: absolute;
+	left: 0;
+	top: 0;
+	bottom: 0;
+	width: 0%;
+	background: #4a68c8;
 }
 
 #sw-header {

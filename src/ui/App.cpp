@@ -484,6 +484,9 @@ bool App::init() {
     routeWindow_ = document_->GetElementById("route-window");
     routeList_ = document_->GetElementById("route-list");
     exportDialog_ = document_->GetElementById("export-dialog");
+    exportModal_ = document_->GetElementById("export-modal");
+    exportProgressRow_ = document_->GetElementById("ex-progress-row");
+    exportProgressFill_ = document_->GetElementById("ex-progress-fill");
     contextMenu_ = document_->GetElementById("context-menu");
     toast_ = document_->GetElementById("toast");
     autoWindow_ = document_->GetElementById("auto-window");
@@ -559,6 +562,10 @@ void App::shutdown() {
     mixWindow_ = mixList_ = nullptr;
     routeWindow_ = routeList_ = nullptr;
     exportDialog_ = nullptr;
+    exportModal_ = nullptr;
+    exportProgressRow_ = exportProgressFill_ = nullptr;
+    exportSession_.reset();
+    exporting_ = false;
     selectedHeader_ = nullptr;
     dragElement_ = dragLane_ = highlightedLane_ = masterLane_ = faderFill_ = nullptr;
     windowDragElement_ = nullptr;
@@ -589,6 +596,9 @@ bool App::keyDownCallback(Rml::Context* /*context*/, Rml::Input::KeyIdentifier k
     }
     const bool mod = ctrl || cmd;
     App* self = instance_;
+
+    // Ignore shortcuts while an export render owns the engine.
+    if (self->exporting_) return true;
 
     if (mod && key == Rml::Input::KI_S) {
         self->saveProjectToChosen();
@@ -676,6 +686,16 @@ int App::run() {
 }
 
 void App::frame() {
+    // While an export is running the device is stopped and the engine is busy
+    // rendering; skip the normal per-frame engine work and just advance the
+    // render (and repaint the progress bar) so the UI stays responsive.
+    if (exporting_) {
+        stepExportFrame();
+        context_->Update();
+        present();
+        return;
+    }
+
     syncModel();
 
     // Size the numeric controls to their widest content once the fonts are
@@ -802,6 +822,10 @@ void App::frame() {
     // this thread through our IRunLoop) make their GL context current and leave
     // it that way, which would send RmlUi's drawing into the wrong context and
     // leave the mxr window frozen. Re-make our context current before drawing.
+    present();
+}
+
+void App::present() {
     if (GLFWwindow* window = glfwGetCurrentContext()) {
         glfwMakeContextCurrent(window);
     }
@@ -2340,10 +2364,12 @@ void App::openExportDialog() {
     if (Rml::Element* status = document_->GetElementById("ex-status")) {
         status->SetInnerRML("");
     }
+    if (exportProgressFill_) exportProgressFill_->SetProperty("width", "0%");
     exportDialog_->SetClass("hidden", false);
 }
 
 void App::closeExportDialog() {
+    if (exporting_) return; // the render owns the dialog until it finishes
     if (exportDialog_) exportDialog_->SetClass("hidden", true);
 }
 
@@ -2358,6 +2384,8 @@ void App::browseExportPath() {
 }
 
 void App::runExport() {
+    if (exporting_) return;
+
     Rml::ElementFormControl* path =
         rmlui_dynamic_cast<Rml::ElementFormControl*>(document_->GetElementById("ex-path"));
     Rml::ElementFormControlSelect* depth =
@@ -2374,16 +2402,58 @@ void App::runExport() {
 
     project_.transport().playing.store(false);
 
+    exportSession_ = std::make_unique<ExportSession>(project_, engine_, options);
     std::string error;
-    const bool ok = exportProject(project_, engine_, options, &error);
-    if (ok) {
-        std::printf("mxr: exported to %s\n", options.path.c_str());
-        closeExportDialog();
+    if (!exportSession_->start(&error)) {
+        exportSession_.reset();
+        std::printf("mxr: export failed: %s\n", error.c_str());
+        if (status) status->SetInnerRML("Export failed: " + error);
         return;
     }
 
-    std::printf("mxr: export failed: %s\n", error.c_str());
-    if (status) status->SetInnerRML("Export failed: " + error);
+    exporting_ = true;
+    if (status) status->SetInnerRML("Rendering...");
+    if (exportProgressFill_) exportProgressFill_->SetProperty("width", "0%");
+    if (exportModal_) exportModal_->SetClass("hidden", false);
+}
+
+void App::stepExportFrame() {
+    if (!exportSession_) {
+        exporting_ = false;
+        return;
+    }
+
+    // Bound each slice so input and windowing stay responsive; the song renders
+    // over a handful of frames rather than freezing on one call.
+    const double kBudgetMs = 12.0;
+    const bool done = exportSession_->step(kBudgetMs);
+
+    if (exportProgressFill_ && !done) {
+        const int percent = static_cast<int>(exportSession_->progress() * 100.0f + 0.5f);
+        exportProgressFill_->SetProperty("width", std::to_string(percent) + "%");
+    }
+
+    if (!done) return;
+
+    const bool ok = exportSession_->succeeded();
+    const std::string error = exportSession_->error();
+    const std::string exportedPath = exportPath_;
+    exportSession_->finish();
+    exportSession_.reset();
+    exporting_ = false;
+
+    if (exportProgressFill_) exportProgressFill_->SetProperty("width", "0%");
+    if (exportModal_) exportModal_->SetClass("hidden", true);
+
+    if (ok) {
+        std::printf("mxr: exported to %s\n", exportedPath.c_str());
+        if (exportDialog_) exportDialog_->SetClass("hidden", true);
+    } else {
+        std::printf("mxr: export failed: %s\n", error.c_str());
+        if (Rml::Element* status = document_->GetElementById("ex-status")) {
+            status->SetInnerRML("Export failed: " + error);
+        }
+    }
 }
 
 void App::buildPianoRoll() {
@@ -5066,6 +5136,11 @@ bool App::parseAutomationId(const Rml::String& element_id, TrackId& track_id,
 
 void App::ProcessEvent(Rml::Event& event) {
     const Rml::String& type = event.GetType();
+
+    // The whole UI is frozen while a render is in flight: the audio device is
+    // stopped and the engine is being driven by the export loop. The dialog's
+    // own buttons are data-bound and guard themselves.
+    if (exporting_) return;
 
     if (type == "mousescroll") {
         Rml::Element* current = event.GetCurrentElement();

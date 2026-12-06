@@ -21,6 +21,7 @@
 namespace mxr {
 
 class Engine;
+class ExportSession;
 struct AudioClipData;
 
 struct UiModel {
@@ -93,6 +94,7 @@ private:
     bool init();
     void shutdown();
     void frame();
+    void present();
     void syncModel();
     void syncTrackHeaders();
     void refreshMidiDevices();
@@ -228,6 +230,7 @@ private:
     void closeExportDialog();
     void browseExportPath();
     void runExport();
+    void stepExportFrame();
     static std::string defaultExportPath();
 
     void openPianoRoll(TrackId track_id, ClipId clip_id);
@@ -435,7 +438,12 @@ private:
     bool pluginEditorOpen_ = false;
 
     Rml::Element* exportDialog_ = nullptr;
+    Rml::Element* exportModal_ = nullptr;
+    Rml::Element* exportProgressRow_ = nullptr;
+    Rml::Element* exportProgressFill_ = nullptr;
     std::string exportPath_;
+    std::unique_ptr<ExportSession> exportSession_;
+    bool exporting_ = false;
     // Directory last saved to / opened from; Ctrl+S reuses it without prompting.
     std::string projectPath_;
 

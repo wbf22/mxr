@@ -79,6 +79,7 @@
 			</div>
 		</div>
 	</div>
+	<div id="export-modal" class="hidden"></div>
 	<div id="export-dialog" class="hidden">
 		<div id="ex-header">
 			<span id="ex-title">Export Audio</span>
@@ -108,6 +109,9 @@
 			</div>
 			<div class="ex-row">
 				<span class="muted">Sample rate {{sample_rate}} Hz, whole song plus a short tail.</span>
+			</div>
+			<div id="ex-progress-row" class="ex-row">
+				<div id="ex-progress"><div id="ex-progress-fill"></div></div>
 			</div>
 			<div class="ex-row ex-actions">
 				<span id="ex-status" class="ex-status"></span>
