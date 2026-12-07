@@ -118,6 +118,8 @@ public:
             plugin_->get_extension(plugin_, CLAP_EXT_TIMER_SUPPORT));
         params_ = static_cast<const clap_plugin_params_t*>(
             plugin_->get_extension(plugin_, CLAP_EXT_PARAMS));
+        latency_ = static_cast<const clap_plugin_latency_t*>(
+            plugin_->get_extension(plugin_, CLAP_EXT_LATENCY));
         cacheParamRanges();
 
         if (notePorts_) {
@@ -391,6 +393,12 @@ public:
         }
         if (pendingShow_.exchange(false)) showClapEditor(editor_);
         if (pendingHide_.exchange(false)) hideClapEditor(editor_);
+    }
+
+    int latencySamples() const override {
+        // CLAP only allows querying latency while the plugin is activated.
+        if (!latency_ || !plugin_ || !active_) return 0;
+        return static_cast<int>(latency_->get(plugin_));
     }
 
     std::vector<PluginParamInfo> parameters() const override {
@@ -710,6 +718,7 @@ private:
     const clap_plugin_note_ports_t* notePorts_ = nullptr;
     const clap_plugin_state_t* state_ = nullptr;
     const clap_plugin_params_t* params_ = nullptr;
+    const clap_plugin_latency_t* latency_ = nullptr;
     std::vector<ParamRangeEntry> paramRanges_;
     ParamTouch touch_;
 

@@ -3980,6 +3980,7 @@ void App::startRecording(TrackId track_id) {
     recordingWaveScale_ = 0.0f;
     audioRecordPreviews_.clear();
 
+    recordingStartedPlayback_ = !project_.transport().playing.load();
     project_.transport().playing.store(true);
 
     // With the metronome on, roll the timeline back one measure and count in, so
@@ -4186,6 +4187,12 @@ void App::stopRecording() {
     if (recordingAudio_) {
         auto data = engine_.finishAudioRecording();
         const double beat = project_.transport().positionBeats.load();
+        // Without a count-in the input opened as play was pressed, so the take
+        // starts with the engine's pre-roll (captured before the transport
+        // moved); skip it so the audio lands where it was played.
+        const double skipSeconds = (recordingStartedPlayback_ && !recordingCountIn_)
+                                       ? engine_.lastPrerollSeconds()
+                                       : 0.0;
         const std::vector<std::pair<int, TrackId>> plan = audioRecordPlan();
         if (data && data->frameCount() > 0 && beat - recordingStartBeat_ >= 0.05) {
             const double lengthBeats = std::max(0.25, beat - recordingStartBeat_);
@@ -4196,6 +4203,7 @@ void App::stopRecording() {
                 clip.name = "Audio";
                 clip.source = engine_.storeRecordedAudio(data);
                 clip.startBeats = recordingStartBeat_;
+                clip.offsetSeconds = skipSeconds;
                 clip.lengthBeats = lengthBeats;
                 auto command =
                     std::make_unique<AddClipCommand>(recordingTrack_, clip, "Record Audio");
@@ -4227,6 +4235,7 @@ void App::stopRecording() {
                         plan.size() > 1 ? ("Audio " + std::to_string(channel + 1)) : "Audio";
                     clip.source = engine_.storeRecordedAudio(std::move(mono));
                     clip.startBeats = recordingStartBeat_;
+                    clip.offsetSeconds = skipSeconds;
                     clip.lengthBeats = lengthBeats;
                     auto command =
                         std::make_unique<AddClipCommand>(entry.second, clip, "Record Audio");

@@ -14,7 +14,7 @@ Workflow
 
 [done] 7. Timeline snap: no dropdown. Dragging clips, automation, the loop and the playhead snaps to half of the ruler's beat lines (eighth notes, 0.5 beats). Recording start, paste and new clips keep the fine 1/16 snap.
 [done] 8. A few shortcuts: Home/Enter to return to the start, L to toggle the loop, and a key for the metronome. Small, but you use them constantly.
-[next, needs sign-off] 9. Plugin latency compensation. Nothing reports or compensates plugin latency (the CLAP latency callback is a no-op, and VST3 latency isn't read). Lookahead limiters and linear-phase EQs will shift tracks out of time. This is a bigger job, but it matters once people mix with real plugins.
+[stage 1 done] 9. Plugin latency compensation by read-ahead: each track renders its timeline ahead by its path latency (own plugins + buses + master inserts), with a silent pre-roll on play/export. Stage 2: support the loop seam (compensation is currently off while looping). Later: low-latency monitoring, latency readout.
 
 Smaller polish
 

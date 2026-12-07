@@ -3,6 +3,8 @@
 
 #include "engine/Engine.h"
 
+#include "engine/LatencyPaths.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -20,6 +22,18 @@ constexpr double kClipEdgeFadeSeconds = 0.003;
 double midiFrequency(int pitch) {
     return 440.0 * std::pow(2.0, (pitch - 69) / 12.0);
 }
+
+// beatsAtTime clamps negative times to 0; pre-roll and count-in need them
+// extended at the starting tempo instead.
+double beatsAtSeconds(const std::vector<TempoChange>& map, double seconds) {
+    if (seconds >= 0.0) return beatsAtTime(map, seconds);
+    const double bpm = map.empty() ? 120.0 : map.front().bpm;
+    return seconds * bpm / 60.0;
+}
+
+// Plugins never get more than this much compensation; a plugin reporting an
+// absurd latency would otherwise stall playback start in pre-roll.
+constexpr double kMaxPluginLatencySeconds = 1.0;
 
 // The time signature in effect at `beats` for a sorted signature list.
 const TimeSignature& signatureAt(const std::vector<TimeSignature>& signatures, double beats) {
@@ -414,7 +428,7 @@ void applyPluginAutomation(const RenderTrack& track, double beat) {
 void Engine::processTrack(const RenderPlan& plan, std::size_t index,
                           const std::vector<TempoChange>& tempoMap, double segmentStartSeconds,
                           int count, const ProcessContext& ctx, bool renderTimeline,
-                          bool injectLiveMidi) {
+                          bool injectLiveMidi, bool compensate) {
     if (index >= plan.tracks.size() || index >= plan.buses.size()) return;
 
     RenderTrack& track = *plan.tracks[index];
@@ -424,21 +438,41 @@ void Engine::processTrack(const RenderPlan& plan, std::size_t index,
     std::memset(scratch[0], 0, sizeof(float) * static_cast<std::size_t>(count));
     std::memset(scratch[1], 0, sizeof(float) * static_cast<std::size_t>(count));
 
-    applyPluginAutomation(track, ctx.positionBeats);
+    // Read-ahead: this track's timeline, plugin context and plugin automation
+    // run `readAheadFrames` early so its output lands on the transport; its
+    // fader runs only as far ahead as the latency after it.
+    ProcessContext trackCtx = ctx;
+    double readSeconds = segmentStartSeconds;
+    double faderBeat = ctx.positionBeats;
+    if (compensate && renderTimeline) {
+        if (track.readAheadFrames > 0) {
+            readSeconds += track.readAheadFrames / sampleRate_;
+            trackCtx.positionBeats = beatsAtSeconds(tempoMap, readSeconds);
+            trackCtx.tempo = tempoAt(tempoMap, std::max(0.0, trackCtx.positionBeats));
+            trackCtx.samplePosition += track.readAheadFrames;
+            fillMusicalTime(trackCtx, &plan);
+        }
+        if (track.downstreamFrames > 0) {
+            faderBeat = beatsAtSeconds(tempoMap,
+                                       segmentStartSeconds + track.downstreamFrames / sampleRate_);
+        }
+    }
+
+    applyPluginAutomation(track, trackCtx.positionBeats);
 
     if (track.instrument) {
         if (injectLiveMidi && liveMidiCount_ > 0 &&
             track.id == armedTrack_.load(std::memory_order_acquire)) {
-            track.instrument->processMidi(ctx, liveMidi_, liveMidiCount_);
+            track.instrument->processMidi(trackCtx, liveMidi_, liveMidiCount_);
         }
         if (renderTimeline) {
-            renderInstrumentMidi(track, tempoMap, segmentStartSeconds, count, ctx);
+            renderInstrumentMidi(track, tempoMap, readSeconds, count, trackCtx);
         }
-        track.instrument->process(ctx, scratch, kScratchChannels, count);
+        track.instrument->process(trackCtx, scratch, kScratchChannels, count);
     }
 
     if (renderTimeline) {
-        renderTrackSources(track, tempoMap, segmentStartSeconds, count, scratch,
+        renderTrackSources(track, tempoMap, readSeconds, count, scratch,
                            track.instrument == nullptr);
     }
 
@@ -458,12 +492,12 @@ void Engine::processTrack(const RenderPlan& plan, std::size_t index,
 
     float* busChannels[kScratchChannels] = {bus, bus + kScratchFrames};
     for (AudioNode* insert : track.inserts) {
-        if (insert) insert->process(ctx, busChannels, kScratchChannels, count);
+        if (insert) insert->process(trackCtx, busChannels, kScratchChannels, count);
     }
 
     float baseGain = track.gain.load(std::memory_order_relaxed);
     if (!track.gainAutomation.empty()) {
-        baseGain = evaluateAutomation(track.gainAutomation, ctx.positionBeats, baseGain);
+        baseGain = evaluateAutomation(track.gainAutomation, faderBeat, baseGain);
     }
     const float gain = track.outputGate.load(std::memory_order_relaxed) ? baseGain : 0.0f;
     float* dstL;
@@ -478,7 +512,7 @@ void Engine::processTrack(const RenderPlan& plan, std::size_t index,
     }
     float gainL = gain;
     float gainR = gain;
-    panGains(trackPan(track, ctx.positionBeats), gain, gainL, gainR);
+    panGains(trackPan(track, faderBeat), gain, gainL, gainR);
     for (int i = 0; i < count; ++i) {
         dstL[i] += bus[i] * gainL;
         dstR[i] += bus[kScratchFrames + i] * gainR;
@@ -528,13 +562,24 @@ void Engine::renderIdle(float* interleaved, int channels, int frames) {
 }
 
 void Engine::applyMaster(const RenderPlan* plan, float* interleaved, int channels, int count,
-                         const ProcessContext& ctx) {
+                         const ProcessContext& ctx, bool compensate) {
     float* bus[kScratchChannels] = {masterScratch_[0].data(), masterScratch_[1].data()};
 
     if (plan && plan->master) {
-        applyPluginAutomation(*plan->master, ctx.positionBeats);
+        // The master's inserts receive audio for (transport + their latency);
+        // its fader is on the transport.
+        ProcessContext insertCtx = ctx;
+        const int ahead = plan->master->readAheadFrames;
+        if (compensate && ahead > 0) {
+            const double seconds = timeAt(plan->tempoMap, ctx.positionBeats) + ahead / sampleRate_;
+            insertCtx.positionBeats = beatsAtSeconds(plan->tempoMap, seconds);
+            insertCtx.tempo = tempoAt(plan->tempoMap, std::max(0.0, insertCtx.positionBeats));
+            insertCtx.samplePosition += ahead;
+            fillMusicalTime(insertCtx, plan);
+        }
+        applyPluginAutomation(*plan->master, insertCtx.positionBeats);
         for (AudioNode* insert : plan->master->inserts) {
-            if (insert) insert->process(ctx, bus, kScratchChannels, count);
+            if (insert) insert->process(insertCtx, bus, kScratchChannels, count);
         }
         float gain = plan->master->gain.load(std::memory_order_relaxed);
         if (!plan->master->gainAutomation.empty()) {
@@ -632,9 +677,15 @@ void Engine::queueNoteOffsForRemovedNotes(const RenderPlan& previous, const Rend
             }
         }
 
+        // With read-ahead the instrument is ahead of the transport.
+        double trackNow = now;
+        if (oldTrack->readAheadFrames > 0) {
+            trackNow = beatsAtSeconds(previous.tempoMap, timeAt(previous.tempoMap, now) +
+                                                            oldTrack->readAheadFrames / sampleRate_);
+        }
         for (const RenderMidiNote& note : oldTrack->notes) {
             const double noteEnd = note.startBeats + note.lengthBeats;
-            if (note.startBeats > now || now >= noteEnd) continue; // not sounding now
+            if (note.startBeats > trackNow || now >= noteEnd) continue; // not sounding now
 
             // A matching note on the same instrument is still sounding, so leave
             // it alone; a moved/reassigned note no longer maps to this voice.
@@ -792,6 +843,7 @@ void Engine::render(float* interleaved, int channels, int frames) {
         renderIdle(interleaved, channels, frames);
         return;
     }
+    const bool starting = !wasPlaying_;
     wasPlaying_ = true;
 
     const RenderPlan* plan = plan_.load(std::memory_order_acquire);
@@ -807,6 +859,13 @@ void Engine::render(float* interleaved, int channels, int frames) {
     const bool looping =
         transport.loopEnabled.load(std::memory_order_relaxed) && loopEnd - loopStart > 1e-6;
     const double loopEndSeconds = looping ? timeAt(tempoMap, loopEnd) : 0.0;
+    // Read-ahead does not handle the loop seam yet, so compensation is off
+    // while looping.
+    const bool compensate = !looping;
+    if (starting) {
+        prerollRemaining_ = (plan && compensate) ? plan->maxReadAhead : 0;
+        lastPreroll_.store(prerollRemaining_, std::memory_order_relaxed);
+    }
 
     // (Re)start the metronome grid after play or a seek while playing.
     if (!metroScheduleSet_ || std::fabs(beats - lastRenderEndBeat_) > 1e-3) {
@@ -817,6 +876,43 @@ void Engine::render(float* interleaved, int channels, int frames) {
         const double tempo = tempoAt(tempoMap, beats);
         if (tempo <= 0.0) break;
         const double framesPerBeat = sampleRate_ * 60.0 / tempo;
+
+        // Pre-roll: hold the transport at the start while each track renders
+        // the stretch just before it (ending at start + its read-ahead), so
+        // nothing near the start is skipped. Output is discarded.
+        if (prerollRemaining_ > 0 && plan) {
+            const int count = std::min({kScratchFrames, frames - base, prerollRemaining_});
+            const double virtualSeconds = seconds - prerollRemaining_ / sampleRate_;
+            std::memset(masterScratch_[0].data(), 0,
+                        sizeof(float) * static_cast<std::size_t>(count));
+            std::memset(masterScratch_[1].data(), 0,
+                        sizeof(float) * static_cast<std::size_t>(count));
+            for (auto& bus : plan->buses) {
+                std::memset(bus.data(), 0, sizeof(float) * static_cast<std::size_t>(count));
+                std::memset(bus.data() + kScratchFrames, 0,
+                            sizeof(float) * static_cast<std::size_t>(count));
+            }
+            ProcessContext ctx;
+            ctx.sampleRate = sampleRate_;
+            ctx.blockSize = count;
+            ctx.positionBeats = beatsAtSeconds(tempoMap, virtualSeconds);
+            ctx.beatsPerBlock = count / framesPerBeat;
+            ctx.tempo = tempo;
+            ctx.samplePosition = virtualSeconds * sampleRate_;
+            ctx.playing = true;
+            fillMusicalTime(ctx, plan);
+            for (std::size_t index : plan->order) {
+                processTrack(*plan, index, tempoMap, virtualSeconds, count, ctx,
+                             /*renderTimeline=*/true, /*injectLiveMidi=*/base == 0,
+                             /*compensate=*/true);
+            }
+            float* out = interleaved + static_cast<std::size_t>(base) * channels;
+            applyMaster(plan, out, channels, count, ctx, /*compensate=*/true);
+            std::memset(out, 0, sizeof(float) * static_cast<std::size_t>(count) * channels);
+            prerollRemaining_ -= count;
+            base += count;
+            continue;
+        }
 
         int count = std::min(kScratchFrames, frames - base);
         // Keep each sub-block inside a single tempo region so the beat<->frame
@@ -860,7 +956,7 @@ void Engine::render(float* interleaved, int channels, int frames) {
 
             for (std::size_t index : plan->order) {
                 processTrack(*plan, index, tempoMap, seconds, count, ctx, /*renderTimeline=*/true,
-                             /*injectLiveMidi=*/base == 0);
+                             /*injectLiveMidi=*/base == 0, compensate);
             }
 
             ProcessContext masterCtx;
@@ -873,7 +969,7 @@ void Engine::render(float* interleaved, int channels, int frames) {
             masterCtx.playing = true;
             fillMusicalTime(masterCtx, plan);
             applyMaster(plan, interleaved + static_cast<std::size_t>(base) * channels, channels,
-                        count, masterCtx);
+                        count, masterCtx, compensate);
         }
 
         renderMetronome(interleaved + static_cast<std::size_t>(base) * channels, channels, count,
@@ -916,6 +1012,7 @@ bool Engine::beginRenderSong(double endBeats, const AudioSink& sink) {
     offlineRenderedFrames_ = 0.0;
     offlineBeats_ = 0.0;
     offlineSeconds_ = 0.0;
+    offlinePreroll_ = plan->maxReadAhead;
     offlineSink_ = sink;
     const std::size_t blockSamples =
         static_cast<std::size_t>(kScratchFrames) * kScratchChannels;
@@ -930,6 +1027,40 @@ bool Engine::renderSongChunk(long long maxFrames) {
     const std::vector<TempoChange>& tempoMap = plan.tempoMap;
 
     long long budget = maxFrames;
+
+    // Same pre-roll as live playback, so the file starts exactly on beat 0.
+    while (budget > 0 && offlinePreroll_ > 0) {
+        const int n = static_cast<int>(
+            std::min<long long>({kScratchFrames, offlinePreroll_, budget}));
+        const double virtualSeconds = offlineSeconds_ - offlinePreroll_ / sampleRate_;
+        const double tempo = tempoAt(tempoMap, 0.0);
+        std::memset(masterScratch_[0].data(), 0, sizeof(float) * static_cast<std::size_t>(n));
+        std::memset(masterScratch_[1].data(), 0, sizeof(float) * static_cast<std::size_t>(n));
+        std::memset(offlineBlock_.data(), 0,
+                    sizeof(float) * static_cast<std::size_t>(n) * kScratchChannels);
+        for (auto& bus : plan.buses) {
+            std::memset(bus.data(), 0, sizeof(float) * static_cast<std::size_t>(n));
+            std::memset(bus.data() + kScratchFrames, 0,
+                        sizeof(float) * static_cast<std::size_t>(n));
+        }
+        ProcessContext ctx;
+        ctx.sampleRate = sampleRate_;
+        ctx.blockSize = n;
+        ctx.positionBeats = beatsAtSeconds(tempoMap, virtualSeconds);
+        ctx.beatsPerBlock = tempo > 0.0 ? n * tempo / (60.0 * sampleRate_) : 0.0;
+        ctx.tempo = tempo;
+        ctx.samplePosition = virtualSeconds * sampleRate_;
+        ctx.playing = true;
+        fillMusicalTime(ctx, &plan);
+        for (std::size_t index : plan.order) {
+            processTrack(plan, index, tempoMap, virtualSeconds, n, ctx, /*renderTimeline=*/true,
+                         /*injectLiveMidi=*/false, /*compensate=*/true);
+        }
+        applyMaster(&plan, offlineBlock_.data(), kScratchChannels, n, ctx, /*compensate=*/true);
+        offlinePreroll_ -= n;
+        budget -= n;
+    }
+
     while (budget > 0 && offlineRenderedFrames_ < offlineTotalFrames_) {
         const double tempo = tempoAt(tempoMap, offlineBeats_);
         if (tempo <= 0.0) {
@@ -976,10 +1107,10 @@ bool Engine::renderSongChunk(long long maxFrames) {
 
         for (std::size_t index : plan.order) {
             processTrack(plan, index, tempoMap, offlineSeconds_, n, ctx, /*renderTimeline=*/true,
-                         /*injectLiveMidi=*/false);
+                         /*injectLiveMidi=*/false, /*compensate=*/true);
         }
 
-        applyMaster(&plan, offlineBlock_.data(), kScratchChannels, n, ctx);
+        applyMaster(&plan, offlineBlock_.data(), kScratchChannels, n, ctx, /*compensate=*/true);
 
         if (offlineSink_) offlineSink_(offlineBlock_.data(), n);
 
@@ -1206,6 +1337,32 @@ void Engine::rebuildPlan(const Project& project) {
         }
     }
     bakePluginAutomation(project.master(), *masterRender);
+
+    // Plugin delay compensation: each track's own latency, then path latencies
+    // through the routing graph.
+    const int maxLatency = static_cast<int>(kMaxPluginLatencySeconds * sampleRate_);
+    auto latencyOf = [&](AudioNode* node) {
+        return node ? std::clamp(node->latencySamples(), 0, maxLatency) : 0;
+    };
+    std::vector<int> chain(trackCount, 0);
+    for (std::size_t i = 0; i < trackCount; ++i) {
+        chain[i] = latencyOf(next->tracks[i]->instrument);
+        for (AudioNode* insert : next->tracks[i]->inserts) chain[i] += latencyOf(insert);
+    }
+    int masterLatency = 0;
+    for (AudioNode* insert : masterRender->inserts) masterLatency += latencyOf(insert);
+    const LatencyPaths paths = computeLatencyPaths(chain, dest, next->order, masterLatency);
+    for (std::size_t i = 0; i < trackCount; ++i) {
+        next->tracks[i]->readAheadFrames = paths.readAhead[i];
+        next->tracks[i]->downstreamFrames = paths.downstream[i];
+    }
+    masterRender->readAheadFrames = masterLatency;
+    next->maxReadAhead = paths.maxReadAhead;
+    latencySnapshot_.clear();
+    for (const auto& entry : pluginInstances_) {
+        latencySnapshot_[entry.first] = entry.second->latencySamples();
+    }
+
     next->master = std::move(masterRender);
 
     applyTrackStates(*next, project);
@@ -1244,6 +1401,16 @@ void Engine::closePluginEditor(std::uint64_t slotId) {
 
 void Engine::pollPluginEditors() {
     for (auto& entry : pluginInstances_) entry.second->tickEditor();
+
+    // Plugins can change their latency at any time (e.g. toggling lookahead);
+    // recompute compensation when one does.
+    for (const auto& entry : pluginInstances_) {
+        auto known = latencySnapshot_.find(entry.first);
+        if (known == latencySnapshot_.end() || known->second != entry.second->latencySamples()) {
+            rebuildPlan(project_);
+            break;
+        }
+    }
 }
 
 bool Engine::hasOpenPluginEditor() const {

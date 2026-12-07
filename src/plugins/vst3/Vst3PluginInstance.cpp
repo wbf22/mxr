@@ -406,6 +406,10 @@ public:
         applyPendingControllerParams();
     }
 
+    int latencySamples() const override {
+        return processor_ ? static_cast<int>(processor_->getLatencySamples()) : 0;
+    }
+
     std::vector<PluginParamInfo> parameters() const override {
         std::vector<PluginParamInfo> out;
         if (!controller_) return out;

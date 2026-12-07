@@ -81,6 +81,12 @@ struct RenderTrack {
     // Where this track's output goes: another track's index in RenderPlan::tracks
     // or -1 for the master bus.
     int outputIndex = -1;
+    // Plugin delay compensation (see LatencyPaths.h), in samples. The timeline
+    // is rendered `readAheadFrames` ahead of the transport; the fader sits
+    // `downstreamFrames` ahead. For the master, readAheadFrames is its own
+    // insert latency.
+    int readAheadFrames = 0;
+    int downstreamFrames = 0;
 };
 
 struct RenderPlan {
@@ -96,6 +102,8 @@ struct RenderPlan {
     std::vector<std::size_t> order;
     // Scratch accumulators, cleared and written by the audio thread each block.
     mutable std::vector<std::vector<float>> buses;
+    // Largest track read-ahead: how long to pre-roll before playback starts.
+    int maxReadAhead = 0;
 };
 
 class Engine {
@@ -210,6 +218,12 @@ public:
     void pollAudioRecording();
     std::shared_ptr<const AudioClipData> finishAudioRecording();
     bool isAudioRecording() const { return recordingAudio_; }
+    // Pre-roll used by the most recent playback start, in seconds. Audio
+    // captured from the moment play was pressed includes this much from
+    // before the transport began moving.
+    double lastPrerollSeconds() const {
+        return lastPreroll_.load(std::memory_order_relaxed) / sampleRate_;
+    }
 
     // Native channel count of the selected audio input device (0 if unknown).
     int audioInputChannelCount() { return audioInput_.channelCount(audioInputDeviceId_); }
@@ -254,10 +268,12 @@ private:
     // master scratch). `renderTimeline` includes timeline clips/notes; when
     // false only the live instrument is rendered. `injectLiveMidi` feeds the
     // armed track's live MIDI at the start of the block.
+    // `compensate` renders the timeline ahead by each track's path latency
+    // (plugin delay compensation); off while looping until loop wrap supports it.
     void processTrack(const RenderPlan& plan, std::size_t index,
                       const std::vector<TempoChange>& tempoMap, double segmentStartSeconds,
                       int count, const ProcessContext& ctx, bool renderTimeline,
-                      bool injectLiveMidi);
+                      bool injectLiveMidi, bool compensate = false);
     void renderInstrumentMidi(const RenderTrack& track, const std::vector<TempoChange>& tempoMap,
                               double segmentStartSeconds, int frames, const ProcessContext& ctx);
     void renderIdle(float* interleaved, int channels, int frames);
@@ -283,7 +299,7 @@ private:
     // Runs the accumulated master-bus scratch through the master inserts and
     // gain, then mixes it into the interleaved output.
     void applyMaster(const RenderPlan* plan, float* interleaved, int channels, int count,
-                     const ProcessContext& ctx);
+                     const ProcessContext& ctx, bool compensate = false);
     // Recomputes each plan track's gain and output-audibility (mute/solo
     // evaluated over the routing graph). Control thread only.
     void applyTrackStates(const RenderPlan& plan, const Project& project);
@@ -295,6 +311,13 @@ private:
     double sampleRate_ = 48000.0;
     bool running_ = false;
     bool wasPlaying_ = false;
+    // Frames of silent pre-roll left before the transport starts moving, so
+    // read-ahead tracks have rendered up to the start position.
+    int prerollRemaining_ = 0;
+    std::atomic<int> lastPreroll_{0};
+    // Plugin latencies the current plan was built with (control thread); a
+    // change triggers a rebuild.
+    std::map<std::uint64_t, int> latencySnapshot_;
 
     std::atomic<const RenderPlan*> plan_{nullptr};
     std::vector<std::pair<const RenderPlan*, std::uint64_t>> retired_;
@@ -348,6 +371,7 @@ private:
     double offlineRenderedFrames_ = 0.0;
     double offlineBeats_ = 0.0;
     double offlineSeconds_ = 0.0;
+    int offlinePreroll_ = 0;
     std::vector<float> offlineBlock_;
     AudioSink offlineSink_;
 

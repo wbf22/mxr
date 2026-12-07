@@ -37,6 +37,7 @@
 #include "core/commands/SetTrackOutputCommand.h"
 #include "engine/AudioAsset.h"
 #include "engine/Engine.h"
+#include "engine/LatencyPaths.h"
 #include "engine/ProjectIO.h"
 
 using namespace mxr;
@@ -1256,4 +1257,26 @@ TEST_CASE("saving over a project folder drops deleted tracks") {
     CHECK(loaded.params().value(loaded.tracks().front().panParam) == doctest::Approx(0.25f));
 
     fs::remove_all(dir, ec);
+}
+
+TEST_CASE("read-ahead covers each track's whole path to the output") {
+    // Track 0 (100 samples of plugins) -> master; track 1 (no plugins) -> bus
+    // track 2 (50) -> master; master inserts add 20. Order is upstream-first.
+    const std::vector<int> chain = {100, 0, 50};
+    const std::vector<int> dest = {-1, 2, -1};
+    const std::vector<std::size_t> order = {0, 1, 2};
+    const LatencyPaths paths = computeLatencyPaths(chain, dest, order, 20);
+
+    CHECK(paths.downstream[0] == 20);
+    CHECK(paths.readAhead[0] == 120);
+    CHECK(paths.downstream[2] == 20);
+    CHECK(paths.readAhead[2] == 70);
+    // Everything feeding the bus lines up with the bus's own sources.
+    CHECK(paths.downstream[1] == 70);
+    CHECK(paths.readAhead[1] == 70);
+    CHECK(paths.maxReadAhead == 120);
+
+    const LatencyPaths none = computeLatencyPaths({0, 0}, {-1, -1}, {0, 1}, 0);
+    CHECK(none.maxReadAhead == 0);
+    CHECK(none.readAhead[1] == 0);
 }

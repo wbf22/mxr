@@ -478,6 +478,7 @@ private:
     // True for the whole take when it was armed with a count-in, so the stop
     // path knows it may trim unused count-in silence.
     bool recordingCountIn_ = false;
+    bool recordingStartedPlayback_ = false;
     double countInEndBeat_ = 0.0;
     TrackId recordingTrack_ = 0;
     double recordingStartBeat_ = 0.0;

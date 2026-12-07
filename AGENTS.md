@@ -75,6 +75,12 @@ automation.
   per-track deinterleaved scratch buffers: `sources -> insert chain ->
   fader/pan -> master`. Scratch buffers are preallocated for the max block
   size; the callback never allocates.
+- Plugin delay compensation is read-ahead, not delay lines: each track renders
+  its timeline `readAheadFrames` (its path latency to the output, see
+  `engine/LatencyPaths.h`) ahead of the transport, so its output lands on time
+  and live input only pays for the plugins it passes through. Playback and
+  export start with a silent pre-roll of the largest read-ahead. Compensation
+  is currently off while looping (the per-track loop seam isn't handled yet).
 - Parameter edits (control thread) and audio (audio thread) communicate through
   lock-free queues; plugin parameters are surfaced as `Param`s (normalized
   0..1) so automation works unchanged. They are bound on demand

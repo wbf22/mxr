@@ -91,6 +91,10 @@ public:
     // Per-frame editor event servicing. Control thread only.
     virtual void tickEditor() {}
 
+    // Processing delay the node adds, in samples (lookahead, linear-phase
+    // filters...). Control thread only; may change while running.
+    virtual int latencySamples() const { return 0; }
+
     // Automatable parameters, values normalized to 0..1. Control thread only.
     virtual std::vector<PluginParamInfo> parameters() const { return {}; }
     virtual bool parameterValue(std::uint32_t /*id*/, double& /*normalized*/) const {
