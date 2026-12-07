@@ -96,6 +96,41 @@ public:
     st::int64 pos_ = 0;
 };
 
+// Host -> processor parameter queues preallocated at init so setParameter never
+// allocates on the audio thread. Changes beyond this many distinct parameters in
+// one block are dropped.
+constexpr st::int32 kMaxParamQueues = 64;
+
+std::string utf16ToUtf8(const vst::TChar* text, std::size_t maxLength) {
+    std::string out;
+    for (std::size_t i = 0; i < maxLength && text[i] != 0; ++i) {
+        std::uint32_t c = static_cast<std::uint16_t>(text[i]);
+        if (c >= 0xD800 && c <= 0xDBFF && i + 1 < maxLength) {
+            const std::uint32_t low = static_cast<std::uint16_t>(text[i + 1]);
+            if (low >= 0xDC00 && low <= 0xDFFF) {
+                c = 0x10000 + ((c - 0xD800) << 10) + (low - 0xDC00);
+                ++i;
+            }
+        }
+        if (c < 0x80) {
+            out += static_cast<char>(c);
+        } else if (c < 0x800) {
+            out += static_cast<char>(0xC0 | (c >> 6));
+            out += static_cast<char>(0x80 | (c & 0x3F));
+        } else if (c < 0x10000) {
+            out += static_cast<char>(0xE0 | (c >> 12));
+            out += static_cast<char>(0x80 | ((c >> 6) & 0x3F));
+            out += static_cast<char>(0x80 | (c & 0x3F));
+        } else {
+            out += static_cast<char>(0xF0 | (c >> 18));
+            out += static_cast<char>(0x80 | ((c >> 12) & 0x3F));
+            out += static_cast<char>(0x80 | ((c >> 6) & 0x3F));
+            out += static_cast<char>(0x80 | (c & 0x3F));
+        }
+    }
+    return out;
+}
+
 // A processor -> edit-controller parameter update. Produced on the audio thread
 // and applied on the control thread so we never call the controller from RT.
 struct PendingParamChange {
@@ -255,6 +290,7 @@ public:
         }
 
         processData_.prepare(*component_, 0, vst::kSample32);
+        inputParams_.setMaxParameters(kMaxParamQueues);
 
         if (component_->setActive(true) != st::kResultOk) return false;
         // Some plugins (e.g. LSP) return kNotImplemented from setProcessing even
@@ -351,6 +387,49 @@ public:
     void tickEditor() override {
         pollVst3EditorEvents();
         applyPendingControllerParams();
+    }
+
+    std::vector<PluginParamInfo> parameters() const override {
+        std::vector<PluginParamInfo> out;
+        if (!controller_) return out;
+        const st::int32 count = controller_->getParameterCount();
+        for (st::int32 i = 0; i < count; ++i) {
+            vst::ParameterInfo info{};
+            if (controller_->getParameterInfo(i, info) != st::kResultOk) continue;
+            if ((info.flags & vst::ParameterInfo::kCanAutomate) == 0) continue;
+            if (info.flags & (vst::ParameterInfo::kIsReadOnly | vst::ParameterInfo::kIsHidden)) {
+                continue;
+            }
+            PluginParamInfo param;
+            param.id = info.id;
+            param.name = utf16ToUtf8(info.title, 128);
+            param.defaultValue = info.defaultNormalizedValue;
+            out.push_back(std::move(param));
+        }
+        return out;
+    }
+
+    bool parameterValue(std::uint32_t id, double& normalized) const override {
+        if (!controller_) return false;
+        normalized = controller_->getParamNormalized(id);
+        return true;
+    }
+
+    void setParameter(std::uint32_t id, double normalized) override {
+        bool known = false;
+        const st::int32 used = inputParams_.getParameterCount();
+        for (st::int32 i = 0; i < used && !known; ++i) {
+            vst::IParamValueQueue* queue = inputParams_.getParameterData(i);
+            known = queue && queue->getParameterId() == id;
+        }
+        if (!known && used >= kMaxParamQueues) return;
+        st::int32 queueIndex = 0;
+        vst::IParamValueQueue* queue = inputParams_.addParameterData(id, queueIndex);
+        if (!queue) return;
+        st::int32 pointIndex = 0;
+        queue->addPoint(0, normalized, pointIndex);
+        // Keep the editor's knobs in step with the automation.
+        pendingControllerParams_.push({id, normalized});
     }
 
     bool getState(std::vector<std::uint8_t>& out) const override {

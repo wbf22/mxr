@@ -38,6 +38,7 @@
 #include "core/commands/RemovePluginCommand.h"
 #include "core/commands/RemoveTrackCommand.h"
 #include "core/commands/AddAutomationClipCommand.h"
+#include "core/commands/AddPluginAutomationCommand.h"
 #include "core/commands/RemoveAutomationClipCommand.h"
 #include "core/commands/SetAutomationClipCommand.h"
 #include "core/commands/SetInstrumentCommand.h"
@@ -325,6 +326,7 @@ bool App::init() {
     constructor.Bind("redo_depth", &model_.redo_depth);
     constructor.Bind("plugin_status", &model_.plugin_status);
     constructor.Bind("plugin_filter", &model_.plugin_filter);
+    constructor.Bind("auto_filter", &model_.auto_filter);
 
     constructor.BindEventCallback(
         "toggle_play", [this](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
@@ -762,6 +764,10 @@ void App::frame() {
         if (routeVisible_) buildAudioRouteWindow();
         if (autoVisible_) buildAutomationPicker();
         if (autoEditClip_ != 0 && !autoPointDragging_) buildAutomationEditor();
+    }
+    if (autoVisible_ && model_.auto_filter != lastAutoFilter_) {
+        lastAutoFilter_ = model_.auto_filter;
+        buildAutomationPicker();
     }
     if (slotMode_ != SlotMode::None && model_.plugin_filter != lastPluginFilter_) {
         lastPluginFilter_ = model_.plugin_filter;
@@ -2194,6 +2200,7 @@ void App::duplicateTrack(TrackId track_id) {
         clip.id = project_.allocId();
         for (MidiNote& note : clip.notes) note.id = project_.allocId();
     }
+    for (AutomationClip& lane : copy.automation) lane.id = project_.allocId();
     if (copy.instrument) {
         copy.instrument->id = project_.allocId();
         std::vector<std::uint8_t> state;
@@ -4526,7 +4533,9 @@ void App::appendAutomationRows(Rml::Element* lane, const Track& track) {
     for (std::vector<const AutomationClip*>& group : groups) {
         Rml::ElementPtr autoRow = buildAutomationRow(track);
         autoRow->SetId("autorow:" + std::to_string(track.id) + ":" +
-                       (group.front()->target == AutomationTarget::PitchBend ? "pitch" : "param"));
+                       (group.front()->target == AutomationTarget::PitchBend
+                            ? std::string("pitch")
+                            : "param:" + std::to_string(group.front()->param)));
         for (const AutomationClip* laneClip : group) {
             appendAutomationStrip(autoRow.get(), track, *laneClip);
         }
@@ -4594,6 +4603,9 @@ void App::openAutomationPicker(TrackId track_id) {
     if (!project_.findTrack(track_id)) return;
     autoPickerTrack_ = track_id;
     autoVisible_ = true;
+    model_.auto_filter.clear();
+    lastAutoFilter_.clear();
+    model_handle_.DirtyVariable("auto_filter");
     buildAutomationPicker();
     if (autoWindow_) autoWindow_->SetClass("hidden", false);
 }
@@ -4609,28 +4621,159 @@ void App::buildAutomationPicker() {
     const Track* track = project_.findTrack(autoPickerTrack_);
     if (!track) return;
 
+    auto lower = [](const std::string& text) {
+        std::string out;
+        for (char c : text) out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+        return out;
+    };
+    const std::string filter = lower(model_.auto_filter);
+    auto matches = [&](const std::string& text) {
+        return filter.empty() || lower(text).find(filter) != std::string::npos;
+    };
+    auto escape = [](const std::string& text) {
+        std::string out;
+        for (char c : text) {
+            if (c == '&') out += "&amp;";
+            else if (c == '<') out += "&lt;";
+            else if (c == '>') out += "&gt;";
+            else out += c;
+        }
+        return out;
+    };
+    auto addRow = [&](const char* cls, const std::string& text) {
+        Rml::ElementPtr row = document_->CreateElement("div");
+        row->SetClass(cls, true);
+        row->SetInnerRML(escape(text));
+        autoList_->AppendChild(std::move(row));
+    };
     auto addItem = [&](const std::string& label, const std::string& id, bool exists) {
         Rml::ElementPtr item = document_->CreateElement("div");
         item->SetClass("auto-item", true);
         if (exists) item->SetClass("exists", true);
         item->SetId(id);
-        item->SetInnerRML(label + (exists ? "  (added)" : ""));
+        item->SetInnerRML(escape(label) + (exists ? "  (added)" : ""));
         item->AddEventListener("mousedown", this);
         autoList_->AppendChild(std::move(item));
     };
+    bool anything = false;
 
-    const Param* volume = project_.params().find(track->volumeParam);
-    if (volume) {
-        const bool exists =
-            project_.findAutomation(track->id, AutomationTarget::Param, track->volumeParam) !=
-            nullptr;
-        addItem(volume->name, "autoparam:" + std::to_string(track->volumeParam), exists);
+    {
+        const Param* volume = project_.params().find(track->volumeParam);
+        const bool showVolume = volume && matches(volume->name);
+        const bool showPitch = track->id != kMasterTrackId && matches("Pitch Bend");
+        if (showVolume || showPitch) {
+            addRow("auto-section", "Track");
+            anything = true;
+        }
+        if (showVolume) {
+            const bool exists = project_.findAutomation(track->id, AutomationTarget::Param,
+                                                        track->volumeParam) != nullptr;
+            addItem(volume->name, "autoparam:" + std::to_string(track->volumeParam), exists);
+        }
+        if (showPitch) {
+            const bool exists = project_.findAutomation(track->id, AutomationTarget::PitchBend,
+                                                        kInvalidParamId) != nullptr;
+            addItem("Pitch Bend", "autopitch:" + std::to_string(track->id), exists);
+        }
     }
 
-    if (track->id == kMasterTrackId) return;  // no instrument to bend
-    const bool pitchExists =
-        project_.findAutomation(track->id, AutomationTarget::PitchBend, kInvalidParamId) != nullptr;
-    addItem("Pitch Bend", "autopitch:" + std::to_string(track->id), pitchExists);
+    // Big synths expose thousands of parameters; cap the rows so the DOM stays
+    // light and point at the search box for the rest.
+    constexpr int kMaxPluginRows = 300;
+    int shown = 0;
+    int hidden = 0;
+    auto addPlugin = [&](const PluginSlot& slot, const std::string& title) {
+        const std::vector<PluginParamInfo> params = engine_.pluginParameters(slot.id);
+        const bool slotMatches = matches(slot.name);
+        bool header = false;
+        for (const PluginParamInfo& param : params) {
+            if (!slotMatches && !matches(param.name)) continue;
+            if (shown >= kMaxPluginRows) {
+                ++hidden;
+                continue;
+            }
+            if (!header) {
+                addRow("auto-section", title);
+                header = true;
+                anything = true;
+            }
+            bool exists = false;
+            for (const PluginParamBinding& binding : slot.paramBindings) {
+                if (binding.pluginParamId == param.id) {
+                    exists = project_.findAutomation(track->id, AutomationTarget::Param,
+                                                     binding.param) != nullptr;
+                }
+            }
+            addItem(param.name,
+                    "autoplug:" + std::to_string(slot.id) + ":" + std::to_string(param.id), exists);
+            ++shown;
+        }
+        if (params.empty() && slotMatches) {
+            addRow("auto-section", title);
+            addRow("auto-note", "No automatable parameters");
+            anything = true;
+        }
+    };
+    if (track->instrument) addPlugin(*track->instrument, "Instrument: " + track->instrument->name);
+    for (const PluginSlot& slot : track->inserts) addPlugin(slot, "FX: " + slot.name);
+
+    if (hidden > 0) {
+        addRow("auto-note", std::to_string(hidden) + " more parameters. Search to narrow the list.");
+    }
+    if (!anything) addRow("auto-note", "No matching parameters");
+}
+
+AutomationClip App::newAutomationClip(float initial) const {
+    AutomationClip clip;
+    const double start =
+        std::floor(std::max(0.0, project_.transport().positionBeats.load()) / 4.0) * 4.0;
+    const TimeSignature ts = project_.timeSignatureAt(start);
+    clip.startBeats = start;
+    clip.lengthBeats = std::max(1.0, ts.numerator * 4.0 / ts.denominator);
+    clip.points.push_back({start, initial});
+    clip.points.push_back({clip.startBeats + clip.lengthBeats, initial});
+    return clip;
+}
+
+void App::addPluginAutomation(TrackId track_id, std::uint64_t slot_id, std::uint32_t param_id) {
+    const Track* track = project_.findTrack(track_id);
+    if (!track) return;
+    const PluginSlot* slot = nullptr;
+    if (track->instrument && track->instrument->id == slot_id) {
+        slot = &*track->instrument;
+    } else {
+        for (const PluginSlot& insert : track->inserts) {
+            if (insert.id == slot_id) slot = &insert;
+        }
+    }
+    if (!slot) return;
+
+    for (const PluginParamBinding& binding : slot->paramBindings) {
+        if (binding.pluginParamId == param_id &&
+            project_.findAutomation(track_id, AutomationTarget::Param, binding.param)) {
+            closeAutomationPicker();
+            return;
+        }
+    }
+
+    std::string paramName = "Parameter " + std::to_string(param_id);
+    double value = 0.0;
+    for (const PluginParamInfo& info : engine_.pluginParameters(slot_id)) {
+        if (info.id == param_id) {
+            paramName = info.name;
+            value = info.defaultValue;
+            break;
+        }
+    }
+    engine_.pluginParameterValue(slot_id, param_id, value);
+    const float initial = static_cast<float>(std::clamp(value, 0.0, 1.0));
+
+    AutomationClip clip = newAutomationClip(initial);
+    clip.name = slot->name + ": " + paramName;
+    undo_.perform(std::make_unique<AddPluginAutomationCommand>(track_id, slot_id, param_id, clip,
+                                                               initial, "Add automation"));
+    closeAutomationPicker();
+    selectTrack(track_id);
 }
 
 void App::addAutomationForTarget(TrackId track_id, AutomationTarget target) {
@@ -4652,19 +4795,11 @@ void App::addAutomationForTarget(TrackId track_id, AutomationTarget target) {
         return;
     }
 
-    AutomationClip clip;
+    const float initial = (target == AutomationTarget::Param) ? project_.params().value(param) : 0.0f;
+    AutomationClip clip = newAutomationClip(initial);
     clip.target = target;
     clip.param = param;
     clip.name = name;
-    const double start =
-        std::floor(std::max(0.0, project_.transport().positionBeats.load()) / 4.0) * 4.0;
-    const TimeSignature ts = project_.timeSignatureAt(start);
-    clip.startBeats = start;
-    clip.lengthBeats = std::max(1.0, ts.numerator * 4.0 / ts.denominator);
-
-    const float initial = (target == AutomationTarget::Param) ? project_.params().value(param) : 0.0f;
-    clip.points.push_back({start, initial});
-    clip.points.push_back({clip.startBeats + clip.lengthBeats, initial});
 
     undo_.perform(std::make_unique<AddAutomationClipCommand>(track_id, clip, "Add automation"));
     closeAutomationPicker();
@@ -5791,6 +5926,17 @@ void App::ProcessEvent(Rml::Event& event) {
             event.StopPropagation();
         } else if (id.rfind("autopitch:", 0) == 0) {
             addAutomationForTarget(autoPickerTrack_, AutomationTarget::PitchBend);
+            event.StopPropagation();
+        } else if (id.rfind("autoplug:", 0) == 0) {
+            const std::size_t colon = id.find(':', 9);
+            if (colon != Rml::String::npos) {
+                try {
+                    addPluginAutomation(
+                        autoPickerTrack_, std::stoull(id.substr(9, colon - 9)),
+                        static_cast<std::uint32_t>(std::stoul(id.substr(colon + 1))));
+                } catch (...) {
+                }
+            }
             event.StopPropagation();
         } else if (id.rfind("autol:", 0) == 0) {
             beginAutomationResize(element, mouse_x, 1);

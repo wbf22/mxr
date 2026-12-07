@@ -366,6 +366,19 @@ void Engine::renderInstrumentMidi(const RenderTrack& track, const std::vector<Te
     if (count > 0) track.instrument->processMidi(ctx, events, count);
 }
 
+namespace {
+
+void applyPluginAutomation(const RenderTrack& track, double beat) {
+    for (const RenderPluginAutomation& lane : track.pluginAutomation) {
+        const float value = evaluateAutomation(lane.clips, beat, -1.0f);
+        if (value < 0.0f || value == lane.lastSent) continue;
+        lane.lastSent = value;
+        lane.node->setParameter(lane.pluginParamId, std::clamp(value, 0.0f, 1.0f));
+    }
+}
+
+} // namespace
+
 void Engine::processTrack(const RenderPlan& plan, std::size_t index,
                           const std::vector<TempoChange>& tempoMap, double segmentStartSeconds,
                           int count, const ProcessContext& ctx, bool renderTimeline,
@@ -378,6 +391,8 @@ void Engine::processTrack(const RenderPlan& plan, std::size_t index,
 
     std::memset(scratch[0], 0, sizeof(float) * static_cast<std::size_t>(count));
     std::memset(scratch[1], 0, sizeof(float) * static_cast<std::size_t>(count));
+
+    applyPluginAutomation(track, ctx.positionBeats);
 
     if (track.instrument) {
         if (injectLiveMidi && liveMidiCount_ > 0 &&
@@ -481,6 +496,7 @@ void Engine::applyMaster(const RenderPlan* plan, float* interleaved, int channel
     float* bus[kScratchChannels] = {masterScratch_[0].data(), masterScratch_[1].data()};
 
     if (plan && plan->master) {
+        applyPluginAutomation(*plan->master, ctx.positionBeats);
         for (AudioNode* insert : plan->master->inserts) {
             if (insert) insert->process(ctx, bus, kScratchChannels, count);
         }
@@ -963,6 +979,35 @@ void Engine::rebuildPlan(const Project& project) {
         return it != pluginInstances_.end() ? it->second.get() : nullptr;
     };
 
+    // Lanes on non-volume Params that a plugin slot binds become per-parameter
+    // render lanes. Call after the track's instances have been ensured.
+    auto bakePluginAutomation = [&](const Track& track, RenderTrack& render) {
+        for (const AutomationClip& lane : track.automation) {
+            if (lane.target != AutomationTarget::Param || lane.points.empty()) continue;
+            if (lane.param == track.volumeParam) continue;
+            std::uint32_t pluginParamId = 0;
+            const PluginSlot* slot = findPluginParamOwner(track, lane.param, &pluginParamId);
+            if (!slot) continue;
+            auto instance = pluginInstances_.find(slot->id);
+            if (instance == pluginInstances_.end()) continue;
+            AudioNode* node = instance->second.get();
+            RenderPluginAutomation* entry = nullptr;
+            for (RenderPluginAutomation& existing : render.pluginAutomation) {
+                if (existing.node == node && existing.pluginParamId == pluginParamId) {
+                    entry = &existing;
+                    break;
+                }
+            }
+            if (!entry) {
+                render.pluginAutomation.emplace_back();
+                entry = &render.pluginAutomation.back();
+                entry->node = node;
+                entry->pluginParamId = pluginParamId;
+            }
+            entry->clips.push_back(lane);
+        }
+    };
+
     for (const Track& track : project.tracks()) {
         auto renderTrack = std::make_unique<RenderTrack>();
         renderTrack->id = track.id;
@@ -1019,6 +1064,7 @@ void Engine::rebuildPlan(const Project& project) {
                 renderTrack->pitchAutomation.push_back(lane);
             }
         }
+        bakePluginAutomation(track, *renderTrack);
 
         next->tracks.push_back(std::move(renderTrack));
     }
@@ -1081,6 +1127,7 @@ void Engine::rebuildPlan(const Project& project) {
             masterRender->gainAutomation.push_back(lane);
         }
     }
+    bakePluginAutomation(project.master(), *masterRender);
     next->master = std::move(masterRender);
 
     applyTrackStates(*next, project);
@@ -1126,6 +1173,19 @@ bool Engine::hasOpenPluginEditor() const {
         if (entry.second->isEditorOpen()) return true;
     }
     return false;
+}
+
+std::vector<PluginParamInfo> Engine::pluginParameters(std::uint64_t slotId) const {
+    auto it = pluginInstances_.find(slotId);
+    if (it == pluginInstances_.end()) return {};
+    return it->second->parameters();
+}
+
+bool Engine::pluginParameterValue(std::uint64_t slotId, std::uint32_t paramId,
+                                  double& out) const {
+    auto it = pluginInstances_.find(slotId);
+    if (it == pluginInstances_.end()) return false;
+    return it->second->parameterValue(paramId, out);
 }
 
 bool Engine::pluginState(std::uint64_t slotId, std::vector<std::uint8_t>& out) const {

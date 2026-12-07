@@ -35,6 +35,7 @@ struct UiModel {
     int redo_depth = 0;
     Rml::String plugin_status = "Plugins: -";
     Rml::String plugin_filter;
+    Rml::String auto_filter;
 };
 
 struct FaderRef {
@@ -219,6 +220,8 @@ private:
     void openAutomationPicker(TrackId track_id);
     void closeAutomationPicker();
     void buildAutomationPicker();
+    AutomationClip newAutomationClip(float initial) const;
+    void addPluginAutomation(TrackId track_id, std::uint64_t slot_id, std::uint32_t param_id);
     void addAutomationForTarget(TrackId track_id, AutomationTarget target);
     void openAutomationEditor(TrackId track_id, AutomationClipId clip_id);
     void closeAutomationEditor();
@@ -420,6 +423,7 @@ private:
     TrackId slotTrack_ = 0;
     std::uint64_t slotFocus_ = 0;
     Rml::String lastPluginFilter_;
+    Rml::String lastAutoFilter_;
 
     TrackId pianoTrack_ = 0;
     ClipId pianoClip_ = 0;

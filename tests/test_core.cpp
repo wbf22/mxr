@@ -15,6 +15,7 @@
 #include "core/commands/AddAutomationClipCommand.h"
 #include "core/commands/AddClipCommand.h"
 #include "core/commands/AddMidiNoteCommand.h"
+#include "core/commands/AddPluginAutomationCommand.h"
 #include "core/commands/AddTrackCommand.h"
 #include "core/commands/CompoundCommand.h"
 #include "core/commands/DuplicateTrackCommand.h"
@@ -22,6 +23,7 @@
 #include "core/commands/RemoveClipCommand.h"
 #include "core/commands/RemoveAutomationClipCommand.h"
 #include "core/commands/RemoveMidiNoteCommand.h"
+#include "core/commands/RemovePluginCommand.h"
 #include "core/commands/RemoveTrackCommand.h"
 #include "core/commands/SetClipCommand.h"
 #include "core/commands/SetAutomationClipCommand.h"
@@ -1016,4 +1018,147 @@ TEST_CASE("master volume automation is added and removed undoably") {
 
     undo.perform(std::make_unique<RemoveAutomationClipCommand>(kMasterTrackId, laneId));
     CHECK(project.master().automation.empty());
+}
+
+namespace {
+
+AutomationClip pluginLane(double start = 0.0) {
+    AutomationClip lane;
+    lane.name = "Synth: Cutoff";
+    lane.startBeats = start;
+    lane.lengthBeats = 4.0;
+    lane.points = {{start, 0.25f}, {start + 4.0, 0.75f}};
+    return lane;
+}
+
+PluginSlot makeSlot(Project& project, const std::string& name) {
+    PluginSlot slot;
+    slot.id = project.allocId();
+    slot.name = name;
+    return slot;
+}
+
+} // namespace
+
+TEST_CASE("plugin parameters bind to a Param once") {
+    Project project;
+    const TrackId track = project.tracks().front().id;
+    const PluginSlot fx = makeSlot(project, "Filter");
+    REQUIRE(project.addPlugin(track, fx));
+
+    const ParamId first = project.bindPluginParam(track, fx.id, 7, "Filter: Cutoff", 0.3f);
+    REQUIRE(first != kInvalidParamId);
+    CHECK(project.bindPluginParam(track, fx.id, 7, "Filter: Cutoff", 0.9f) == first);
+    CHECK(project.params().value(first) == doctest::Approx(0.3f));
+    CHECK(project.bindPluginParam(track, fx.id, 8, "Filter: Res", 0.0f) != first);
+    CHECK(project.bindPluginParam(track, 999999, 7, "Missing", 0.0f) == kInvalidParamId);
+
+    std::uint32_t pluginParamId = 0;
+    const PluginSlot* owner =
+        findPluginParamOwner(*project.findTrack(track), first, &pluginParamId);
+    REQUIRE(owner != nullptr);
+    CHECK(owner->id == fx.id);
+    CHECK(pluginParamId == 7);
+}
+
+TEST_CASE("plugin automation is added undoably and keeps its Param across redo") {
+    Project project;
+    UndoStack undo(project);
+    const TrackId track = project.tracks().front().id;
+    const PluginSlot synth = makeSlot(project, "Synth");
+    REQUIRE(project.setInstrument(track, synth));
+
+    auto command =
+        std::make_unique<AddPluginAutomationCommand>(track, synth.id, 42, pluginLane(), 0.25f);
+    AddPluginAutomationCommand* raw = command.get();
+    undo.perform(std::move(command));
+    const AutomationClipId laneId = raw->automationId();
+
+    const AutomationClip* lane = project.findAutomationClip(track, laneId);
+    REQUIRE(lane != nullptr);
+    const ParamId param = lane->param;
+    CHECK(lane->target == AutomationTarget::Param);
+    CHECK(param != project.findTrack(track)->volumeParam);
+
+    undo.undo();
+    CHECK(project.findAutomationClip(track, laneId) == nullptr);
+    undo.redo();
+    REQUIRE(project.findAutomationClip(track, laneId) != nullptr);
+    CHECK(project.findAutomationClip(track, laneId)->param == param);
+}
+
+TEST_CASE("removing a plugin takes its automation with it, and undo restores both") {
+    Project project;
+    UndoStack undo(project);
+    const TrackId track = project.tracks().front().id;
+    const PluginSlot fx = makeSlot(project, "Delay");
+    REQUIRE(project.addPlugin(track, fx));
+    undo.perform(std::make_unique<AddPluginAutomationCommand>(track, fx.id, 3, pluginLane(), 0.5f));
+    REQUIRE(project.findTrack(track)->automation.size() == 1);
+
+    undo.perform(std::make_unique<RemovePluginCommand>(track, fx.id));
+    CHECK(project.findTrack(track)->inserts.empty());
+    CHECK(project.findTrack(track)->automation.empty());
+
+    undo.undo();
+    REQUIRE(project.findTrack(track)->inserts.size() == 1);
+    REQUIRE(project.findTrack(track)->automation.size() == 1);
+    CHECK(findPluginParamOwner(*project.findTrack(track),
+                               project.findTrack(track)->automation.front().param) != nullptr);
+}
+
+TEST_CASE("replacing an instrument drops its automation until undone") {
+    Project project;
+    UndoStack undo(project);
+    const TrackId track = project.tracks().front().id;
+    const PluginSlot first = makeSlot(project, "Synth A");
+    undo.perform(std::make_unique<SetInstrumentCommand>(track, first));
+    undo.perform(
+        std::make_unique<AddPluginAutomationCommand>(track, first.id, 1, pluginLane(), 0.5f));
+    REQUIRE(project.findTrack(track)->automation.size() == 1);
+
+    undo.perform(std::make_unique<SetInstrumentCommand>(track, makeSlot(project, "Synth B")));
+    CHECK(project.findTrack(track)->automation.empty());
+
+    undo.undo();
+    CHECK(project.findTrack(track)->instrument->id == first.id);
+    CHECK(project.findTrack(track)->automation.size() == 1);
+}
+
+TEST_CASE("a duplicated track's lanes point at its own Params") {
+    Project project;
+    const TrackId sourceId = project.tracks().front().id;
+    const PluginSlot fx = makeSlot(project, "Chorus");
+    REQUIRE(project.addPlugin(sourceId, fx));
+    const ParamId pluginParam = project.bindPluginParam(sourceId, fx.id, 5, "Chorus: Rate", 0.4f);
+
+    AutomationClip volumeLane = pluginLane();
+    volumeLane.id = project.allocId();
+    volumeLane.param = project.findTrack(sourceId)->volumeParam;
+    REQUIRE(project.addAutomationClip(sourceId, volumeLane));
+    AutomationClip fxLane = pluginLane();
+    fxLane.id = project.allocId();
+    fxLane.param = pluginParam;
+    REQUIRE(project.addAutomationClip(sourceId, fxLane));
+
+    Track copy = *project.findTrack(sourceId);
+    copy.id = project.allocId();
+    copy.inserts.front().id = project.allocId();
+    for (AutomationClip& lane : copy.automation) lane.id = project.allocId();
+    const Track* inserted = project.insertTrackAt(copy, 1, 1.0f);
+    REQUIRE(inserted != nullptr);
+    const Track& source = *project.findTrack(sourceId);
+    const Track& dup = *project.findTrack(copy.id);
+
+    REQUIRE(dup.automation.size() == 2);
+    CHECK(dup.volumeParam != source.volumeParam);
+    CHECK(dup.automation[0].param == dup.volumeParam);
+    CHECK(dup.automation[1].param != pluginParam);
+    std::uint32_t pluginParamId = 0;
+    const PluginSlot* owner = findPluginParamOwner(dup, dup.automation[1].param, &pluginParamId);
+    REQUIRE(owner != nullptr);
+    CHECK(owner->id == copy.inserts.front().id);
+    CHECK(pluginParamId == 5);
+    CHECK(project.params().value(dup.automation[1].param) == doctest::Approx(0.4f));
+    CHECK(findPluginParamOwner(source, pluginParam) != nullptr);
 }

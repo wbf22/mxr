@@ -3,6 +3,7 @@
 #include <optional>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "core/Command.h"
 #include "core/Project.h"
@@ -27,6 +28,8 @@ public:
         } else {
             project.removeInstrument(trackId_);
         }
+        lanes_.clear();
+        if (old_) lanes_ = project.removePluginAutomation(trackId_, *old_);
     }
 
     void revert(Project& project) override {
@@ -35,6 +38,7 @@ public:
         } else {
             project.removeInstrument(trackId_);
         }
+        for (const AutomationClip& lane : lanes_) project.addAutomationClip(trackId_, lane);
     }
 
     std::string name() const override { return label_; }
@@ -43,6 +47,7 @@ private:
     TrackId trackId_;
     std::optional<PluginSlot> slot_;
     std::optional<PluginSlot> old_;
+    std::vector<AutomationClip> lanes_;
     std::string label_;
 };
 

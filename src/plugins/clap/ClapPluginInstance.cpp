@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -115,6 +116,9 @@ public:
             plugin_->get_extension(plugin_, CLAP_EXT_POSIX_FD_SUPPORT));
         timerSupport_ = static_cast<const clap_plugin_timer_support_t*>(
             plugin_->get_extension(plugin_, CLAP_EXT_TIMER_SUPPORT));
+        params_ = static_cast<const clap_plugin_params_t*>(
+            plugin_->get_extension(plugin_, CLAP_EXT_PARAMS));
+        cacheParamRanges();
 
         if (notePorts_) {
             const std::uint32_t noteInputs = notePorts_->count(plugin_, true);
@@ -379,6 +383,61 @@ public:
         if (pendingHide_.exchange(false)) hideClapEditor(editor_);
     }
 
+    std::vector<PluginParamInfo> parameters() const override {
+        std::vector<PluginParamInfo> out;
+        if (!params_ || !plugin_) return out;
+        const std::uint32_t count = params_->count(plugin_);
+        for (std::uint32_t i = 0; i < count; ++i) {
+            clap_param_info_t info{};
+            if (!params_->get_info(plugin_, i, &info)) continue;
+            if ((info.flags & CLAP_PARAM_IS_AUTOMATABLE) == 0) continue;
+            if (info.flags & (CLAP_PARAM_IS_READONLY | CLAP_PARAM_IS_HIDDEN)) continue;
+            PluginParamInfo param;
+            param.id = info.id;
+            param.name = info.name;
+            const double span = info.max_value - info.min_value;
+            param.defaultValue = span > 0.0 ? (info.default_value - info.min_value) / span : 0.0;
+            out.push_back(std::move(param));
+        }
+        return out;
+    }
+
+    bool parameterValue(std::uint32_t id, double& normalized) const override {
+        if (!params_ || !plugin_) return false;
+        const ParamRangeEntry* range = findParamRange(id);
+        if (!range) return false;
+        double plain = 0.0;
+        if (!params_->get_value(plugin_, id, &plain)) return false;
+        const double span = range->max - range->min;
+        normalized = span > 0.0 ? std::clamp((plain - range->min) / span, 0.0, 1.0) : 0.0;
+        return true;
+    }
+
+    void setParameter(std::uint32_t id, double normalized) override {
+        if (pendingEventCount_ >= kMaxEvents) return;
+        const ParamRangeEntry* range = findParamRange(id);
+        if (!range) return;
+        double plain = range->min + std::clamp(normalized, 0.0, 1.0) * (range->max - range->min);
+        if (range->stepped) plain = std::round(plain);
+
+        clap_event_param_value_t event{};
+        event.header.size = sizeof(clap_event_param_value_t);
+        event.header.time = 0;
+        event.header.space_id = CLAP_CORE_EVENT_SPACE_ID;
+        event.header.type = CLAP_EVENT_PARAM_VALUE;
+        event.param_id = id;
+        event.cookie = range->cookie;
+        event.note_id = -1;
+        event.port_index = -1;
+        event.channel = -1;
+        event.key = -1;
+        event.value = plain;
+        const std::uint32_t index = pendingEventCount_;
+        paramEvents_[index] = event;
+        eventKind_[index] = 2;
+        pendingEventCount_ = index + 1;
+    }
+
     bool getState(std::vector<std::uint8_t>& out) const override {
         if (!state_ || !plugin_) return false;
         MemoryOStream stream;
@@ -554,10 +613,43 @@ private:
         auto* self = static_cast<ClapInstance*>(list->ctx);
         if (index >= self->pendingEventCount_) return nullptr;
         if (self->eventKind_[index] == 0) return &self->noteEvents_[index].header;
+        if (self->eventKind_[index] == 2) return &self->paramEvents_[index].header;
         return &self->midiEvents_[index].header;
     }
     static bool CLAP_ABI outputEventsPush(const clap_output_events_t*, const clap_event_header_t*) {
         return false;
+    }
+
+    struct ParamRangeEntry {
+        clap_id id = 0;
+        double min = 0.0;
+        double max = 1.0;
+        bool stepped = false;
+        void* cookie = nullptr;
+    };
+
+    // Ranges are read once on the main thread so the audio thread can convert
+    // normalized automation to plain values without calling into the plugin.
+    void cacheParamRanges() {
+        paramRanges_.clear();
+        if (!params_) return;
+        const std::uint32_t count = params_->count(plugin_);
+        paramRanges_.reserve(count);
+        for (std::uint32_t i = 0; i < count; ++i) {
+            clap_param_info_t info{};
+            if (!params_->get_info(plugin_, i, &info)) continue;
+            paramRanges_.push_back({info.id, info.min_value, info.max_value,
+                                    (info.flags & CLAP_PARAM_IS_STEPPED) != 0, info.cookie});
+        }
+        std::sort(paramRanges_.begin(), paramRanges_.end(),
+                  [](const ParamRangeEntry& a, const ParamRangeEntry& b) { return a.id < b.id; });
+    }
+
+    const ParamRangeEntry* findParamRange(clap_id id) const {
+        auto it = std::lower_bound(
+            paramRanges_.begin(), paramRanges_.end(), id,
+            [](const ParamRangeEntry& entry, clap_id value) { return entry.id < value; });
+        return it != paramRanges_.end() && it->id == id ? &*it : nullptr;
     }
 
     static const clap_host_log_t hostLog_;
@@ -578,6 +670,8 @@ private:
     const clap_plugin_audio_ports_t* audioPorts_ = nullptr;
     const clap_plugin_note_ports_t* notePorts_ = nullptr;
     const clap_plugin_state_t* state_ = nullptr;
+    const clap_plugin_params_t* params_ = nullptr;
+    std::vector<ParamRangeEntry> paramRanges_;
 
     bool instrument_ = false;
     bool noteDialectClap_ = true;
@@ -601,7 +695,9 @@ private:
     clap_event_transport_t transport_{};
     clap_event_note_t noteEvents_[kMaxEvents] = {};
     clap_event_midi_t midiEvents_[kMaxEvents] = {};
-    std::uint8_t eventKind_[kMaxEvents] = {};  // 0 = noteEvents_, 1 = midiEvents_
+    clap_event_param_value_t paramEvents_[kMaxEvents] = {};
+    // 0 = noteEvents_, 1 = midiEvents_, 2 = paramEvents_
+    std::uint8_t eventKind_[kMaxEvents] = {};
     std::uint32_t pendingEventCount_ = 0;
     clap_input_events_t inEvents_{};
     clap_output_events_t outEvents_{};

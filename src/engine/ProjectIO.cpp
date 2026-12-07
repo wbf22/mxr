@@ -5,11 +5,13 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <map>
 #include <set>
 #include <sstream>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -115,15 +117,34 @@ void writeMidiClip(const fs::path& path, const Clip& clip) {
     }
 }
 
+// Plugin lanes name their slot by position ("instrument" / "insert:N") because
+// slot ids are reassigned on load.
 void writeAutomation(const fs::path& dir, const Track& track) {
     std::ofstream lanes(dir / "automation.csv");
-    lanes << "lane_id,kind,channel,name,start_beats,length_beats\n";
+    lanes << "lane_id,kind,channel,name,start_beats,length_beats,slot,plugin_param\n";
     std::ofstream points(dir / "automation_points.csv");
     points << "lane_id,beat,value\n";
     for (const AutomationClip& lane : track.automation) {
-        const char* kind = lane.target == AutomationTarget::PitchBend ? "pitch" : "volume";
+        std::string kind = "volume";
+        std::string slotRef;
+        std::string pluginParam;
+        if (lane.target == AutomationTarget::PitchBend) {
+            kind = "pitch";
+        } else if (lane.param != track.volumeParam) {
+            std::uint32_t pluginParamId = 0;
+            const PluginSlot* slot = findPluginParamOwner(track, lane.param, &pluginParamId);
+            if (!slot) continue;
+            kind = "plugin";
+            pluginParam = std::to_string(pluginParamId);
+            if (track.instrument && slot == &*track.instrument) {
+                slotRef = "instrument";
+            } else {
+                slotRef = "insert:" + std::to_string(slot - track.inserts.data());
+            }
+        }
         lanes << lane.id << "," << kind << "," << lane.channel << "," << csvEscape(lane.name)
-              << "," << num(lane.startBeats) << "," << num(lane.lengthBeats) << "\n";
+              << "," << num(lane.startBeats) << "," << num(lane.lengthBeats) << "," << slotRef
+              << "," << pluginParam << "\n";
         for (const AutomationPoint& point : lane.points) {
             points << lane.id << "," << num(point.beat) << "," << num(point.value) << "\n";
         }
@@ -300,14 +321,32 @@ void loadAutomation(const fs::path& dir, TrackId trackId, Project& project) {
         lane.channel = toInt(row, 2, 0);
         lane.startBeats = toDouble(row, 4, 0.0);
         lane.lengthBeats = toDouble(row, 5, 1.0);
-        if (lane.target == AutomationTarget::Param) {
+        auto it = lanePoints.find(row[0]);
+        if (it != lanePoints.end()) lane.points = std::move(it->second);
+        if (row[1] == "plugin") {
+            if (!track || row.size() < 8) continue;
+            std::uint64_t slotId = 0;
+            if (row[6] == "instrument") {
+                if (track->instrument) slotId = track->instrument->id;
+            } else if (row[6].rfind("insert:", 0) == 0) {
+                const int index = std::atoi(row[6].c_str() + 7);
+                if (index >= 0 && static_cast<std::size_t>(index) < track->inserts.size()) {
+                    slotId = track->inserts[static_cast<std::size_t>(index)].id;
+                }
+            }
+            if (slotId == 0) continue;
+            const auto pluginParamId =
+                static_cast<std::uint32_t>(std::strtoul(row[7].c_str(), nullptr, 10));
+            lane.name = row[3];
+            const float value = lane.points.empty() ? 0.0f : lane.points.front().value;
+            lane.param = project.bindPluginParam(trackId, slotId, pluginParamId, lane.name, value);
+            if (lane.param == kInvalidParamId) continue;
+        } else if (lane.target == AutomationTarget::Param) {
             lane.param = track ? track->volumeParam : kInvalidParamId;
             lane.name = "Volume";
         } else {
             lane.name = "Pitch Bend";
         }
-        auto it = lanePoints.find(row[0]);
-        if (it != lanePoints.end()) lane.points = std::move(it->second);
         project.addAutomationClip(trackId, lane);
     }
 }

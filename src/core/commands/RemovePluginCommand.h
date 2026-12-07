@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <vector>
 
 #include "core/Command.h"
 #include "core/Project.h"
@@ -25,9 +26,13 @@ public:
             }
         }
         project.removePlugin(trackId_, slotId_);
+        lanes_ = project.removePluginAutomation(trackId_, slot_);
     }
 
-    void revert(Project& project) override { project.insertPlugin(trackId_, index_, slot_); }
+    void revert(Project& project) override {
+        project.insertPlugin(trackId_, index_, slot_);
+        for (const AutomationClip& lane : lanes_) project.addAutomationClip(trackId_, lane);
+    }
 
     std::string name() const override { return label_; }
 
@@ -36,6 +41,7 @@ private:
     std::uint64_t slotId_;
     std::size_t index_ = 0;
     PluginSlot slot_;
+    std::vector<AutomationClip> lanes_;
     std::string label_;
 };
 

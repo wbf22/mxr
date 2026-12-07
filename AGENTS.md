@@ -77,7 +77,11 @@ automation.
   size; the callback never allocates.
 - Parameter edits (control thread) and audio (audio thread) communicate through
   lock-free queues; plugin parameters are surfaced as `Param`s (normalized
-  0..1) so automation works unchanged.
+  0..1) so automation works unchanged. They are bound on demand
+  (`PluginSlot::paramBindings`, via `Project::bindPluginParam`) when a lane
+  first targets one, since plugins can expose thousands of parameters. The
+  engine sends a lane's value to `AudioNode::setParameter` only when it
+  changes, so the plugin's own knob stays usable while automation is flat.
 
 ## Layout
 

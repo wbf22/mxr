@@ -89,7 +89,9 @@ public:
     Track* insertTrack(TrackId id, std::string name);
     // Inserts a fully-formed track at `index` (clamped), assigning its volume
     // parameter initialized to `volume`. Used to duplicate tracks; the caller
-    // supplies fresh ids for the track, its clips, and plugin slots.
+    // supplies fresh ids for the track, its clips, automation, and plugin
+    // slots. The copy gets its own volume and plugin-parameter Params, and its
+    // automation lanes are pointed at them.
     Track* insertTrackAt(Track track, std::size_t index, float volume);
     bool removeTrack(TrackId id);
 
@@ -137,6 +139,9 @@ public:
     bool addAutomationClip(TrackId trackId, const AutomationClip& clip);
     bool removeAutomationClip(TrackId trackId, AutomationClipId id);
     bool updateAutomationClip(TrackId trackId, const AutomationClip& clip);
+    // Removes (and returns) the automation lanes driving parameters of `slot`,
+    // used when the plugin itself is removed or replaced.
+    std::vector<AutomationClip> removePluginAutomation(TrackId trackId, const PluginSlot& slot);
 
     bool setInstrument(TrackId trackId, const PluginSlot& slot);
     bool removeInstrument(TrackId trackId);
@@ -148,6 +153,13 @@ public:
     bool removePlugin(TrackId trackId, std::uint64_t slotId);
     bool movePlugin(TrackId trackId, std::uint64_t slotId, std::size_t newIndex);
     PluginSlot* findPlugin(TrackId trackId, std::uint64_t slotId);
+
+    // The Param mirroring `pluginParamId` on the instrument or insert `slotId`,
+    // created (range 0..1, initialized to `value`) on first use. Idempotent, so
+    // redoing a command that binds gets the same ParamId back. Returns
+    // kInvalidParamId if the slot does not exist.
+    ParamId bindPluginParam(TrackId trackId, std::uint64_t slotId, std::uint32_t pluginParamId,
+                            const std::string& name, float value);
 
     bool addMidiNote(TrackId trackId, ClipId clipId, const MidiNote& note);
     bool updateMidiNote(TrackId trackId, ClipId clipId, const MidiNote& note);

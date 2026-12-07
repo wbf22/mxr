@@ -148,6 +148,9 @@
 			<span id="auto-title">Automation</span>
 			<button data-event-click="close_automation">Close</button>
 		</div>
+		<div id="auto-search-row">
+			<input id="auto-search" type="text" data-value="auto_filter" placeholder="Search parameters"/>
+		</div>
 		<div id="auto-list"></div>
 	</div>
 	<div id="auto-editor" class="hidden">

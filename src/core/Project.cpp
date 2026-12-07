@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <iterator>
 #include <utility>
 
 namespace mxr {
@@ -77,7 +78,34 @@ Track* Project::insertTrack(TrackId id, std::string name) {
 }
 
 Track* Project::insertTrackAt(Track track, std::size_t index, float volume) {
+    std::vector<std::pair<ParamId, ParamId>> remap;
+    const ParamId oldVolume = track.volumeParam;
     createTrackParams(params_, track, volume, /*withSolo=*/true);
+    remap.emplace_back(oldVolume, track.volumeParam);
+
+    auto rebind = [&](PluginSlot& slot) {
+        for (PluginParamBinding& binding : slot.paramBindings) {
+            const Param* old = params_.find(binding.param);
+            const ParamId fresh =
+                params_.create(old ? old->name : std::string("Plugin parameter"), ParamType::Float,
+                               {0.0f, 1.0f}, old ? old->value : 0.0f);
+            remap.emplace_back(binding.param, fresh);
+            binding.param = fresh;
+        }
+    };
+    if (track.instrument) rebind(*track.instrument);
+    for (PluginSlot& slot : track.inserts) rebind(slot);
+
+    for (AutomationClip& lane : track.automation) {
+        if (lane.target != AutomationTarget::Param) continue;
+        for (const auto& entry : remap) {
+            if (lane.param == entry.first) {
+                lane.param = entry.second;
+                break;
+            }
+        }
+    }
+
     if (index > tracks_.size()) index = tracks_.size();
     auto it = tracks_.insert(tracks_.begin() + static_cast<std::ptrdiff_t>(index), std::move(track));
     markChanged();
@@ -478,6 +506,26 @@ bool Project::removeAutomationClip(TrackId trackId, AutomationClipId id) {
     return true;
 }
 
+std::vector<AutomationClip> Project::removePluginAutomation(TrackId trackId,
+                                                           const PluginSlot& slot) {
+    std::vector<AutomationClip> removed;
+    Track* track = findTrack(trackId);
+    if (!track || slot.paramBindings.empty()) return removed;
+    auto bound = [&](const AutomationClip& lane) {
+        if (lane.target != AutomationTarget::Param) return false;
+        for (const PluginParamBinding& binding : slot.paramBindings) {
+            if (binding.param == lane.param) return true;
+        }
+        return false;
+    };
+    auto keep = std::stable_partition(track->automation.begin(), track->automation.end(),
+                                      [&](const AutomationClip& lane) { return !bound(lane); });
+    removed.assign(std::make_move_iterator(keep), std::make_move_iterator(track->automation.end()));
+    track->automation.erase(keep, track->automation.end());
+    if (!removed.empty()) markChanged();
+    return removed;
+}
+
 bool Project::updateAutomationClip(TrackId trackId, const AutomationClip& clip) {
     AutomationClip* existing = findAutomationClip(trackId, clip.id);
     if (!existing) return false;
@@ -560,6 +608,28 @@ PluginSlot* Project::findPlugin(TrackId trackId, std::uint64_t slotId) {
     auto it = std::find_if(track->inserts.begin(), track->inserts.end(),
                            [slotId](const PluginSlot& s) { return s.id == slotId; });
     return it == track->inserts.end() ? nullptr : &*it;
+}
+
+ParamId Project::bindPluginParam(TrackId trackId, std::uint64_t slotId,
+                                 std::uint32_t pluginParamId, const std::string& name,
+                                 float value) {
+    Track* track = findTrack(trackId);
+    if (!track) return kInvalidParamId;
+    PluginSlot* slot = nullptr;
+    if (track->instrument && track->instrument->id == slotId) {
+        slot = &*track->instrument;
+    } else {
+        for (PluginSlot& insert : track->inserts) {
+            if (insert.id == slotId) slot = &insert;
+        }
+    }
+    if (!slot) return kInvalidParamId;
+    for (const PluginParamBinding& binding : slot->paramBindings) {
+        if (binding.pluginParamId == pluginParamId) return binding.param;
+    }
+    const ParamId param = params_.create(name, ParamType::Float, {0.0f, 1.0f}, value);
+    slot->paramBindings.push_back({pluginParamId, param});
+    return param;
 }
 
 bool Project::addMidiNote(TrackId trackId, ClipId clipId, const MidiNote& note) {

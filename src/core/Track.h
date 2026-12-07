@@ -42,6 +42,13 @@ struct Clip {
     std::vector<MidiNote> notes;
 };
 
+// Mirrors one plugin parameter as a project Param (normalized 0..1) so it can
+// be automated like any other. Created on demand when a lane first targets it.
+struct PluginParamBinding {
+    std::uint32_t pluginParamId = 0;
+    ParamId param = kInvalidParamId;
+};
+
 struct PluginSlot {
     std::uint64_t id = 0;
     std::string pluginId;
@@ -53,6 +60,7 @@ struct PluginSlot {
     // is duplicated so the copy starts from the same preset rather than the
     // plugin's default.
     std::vector<std::uint8_t> state;
+    std::vector<PluginParamBinding> paramBindings;
 };
 
 struct Track {
@@ -76,5 +84,25 @@ struct Track {
 };
 
 inline constexpr int kTrackColorCount = 12;
+
+// The instrument or insert on `track` whose binding owns `param`, or null.
+inline const PluginSlot* findPluginParamOwner(const Track& track, ParamId param,
+                                              std::uint32_t* pluginParamId = nullptr) {
+    auto owns = [&](const PluginSlot& slot) {
+        for (const PluginParamBinding& binding : slot.paramBindings) {
+            if (binding.param == param) {
+                if (pluginParamId) *pluginParamId = binding.pluginParamId;
+                return true;
+            }
+        }
+        return false;
+    };
+    if (param == kInvalidParamId) return nullptr;
+    if (track.instrument && owns(*track.instrument)) return &*track.instrument;
+    for (const PluginSlot& slot : track.inserts) {
+        if (owns(slot)) return &slot;
+    }
+    return nullptr;
+}
 
 } // namespace mxr

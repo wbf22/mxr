@@ -41,6 +41,17 @@ struct RenderMidiNote {
     double lengthBeats = 0.25;
 };
 
+// Automation lanes driving one plugin parameter. `node` is a stable engine-owned
+// instance (instances outlive plans).
+struct RenderPluginAutomation {
+    AudioNode* node = nullptr;
+    std::uint32_t pluginParamId = 0;
+    std::vector<AutomationClip> clips;
+    // Last value sent, audio thread only. Sending only on change leaves the
+    // plugin's own knob free to move while the automation holds steady.
+    mutable float lastSent = -1.0f;
+};
+
 struct RenderTrack {
     TrackId id = 0;
     std::vector<RenderClip> clips;
@@ -52,6 +63,7 @@ struct RenderTrack {
     // the static value/behavior is used.
     std::vector<AutomationClip> gainAutomation;
     std::vector<AutomationClip> pitchAutomation;
+    std::vector<RenderPluginAutomation> pluginAutomation;
     mutable std::atomic<float> gain{1.0f};
     // Output gate: false when this track's output must not reach its
     // destination. Set by a mute (which therefore silences everything routed
@@ -144,6 +156,11 @@ public:
     // this to drop vsync (an occluded-window swap can block the frame loop,
     // which would starve the plugin editors' host-driven event loops).
     bool hasOpenPluginEditor() const;
+
+    // Automatable parameters of a hosted plugin and their current normalized
+    // values. Control thread only; empty/false when the instance isn't loaded.
+    std::vector<PluginParamInfo> pluginParameters(std::uint64_t slotId) const;
+    bool pluginParameterValue(std::uint64_t slotId, std::uint32_t paramId, double& out) const;
 
     // Hosted plugin state (opaque bytes), control thread only.
     bool pluginState(std::uint64_t slotId, std::vector<std::uint8_t>& out) const;

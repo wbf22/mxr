@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <string>
 #include <vector>
 
 namespace mxr {
@@ -29,6 +30,14 @@ struct MidiEvent {
     int sampleOffset = 0;
 };
 
+// An automatable plugin parameter. `id` is the plugin's own stable id (VST3
+// ParamID / CLAP clap_id), so it survives save/load and plugin reloads.
+struct PluginParamInfo {
+    std::uint32_t id = 0;
+    std::string name;
+    double defaultValue = 0.0;  // normalized 0..1
+};
+
 class AudioNode {
 public:
     virtual ~AudioNode() = default;
@@ -51,6 +60,15 @@ public:
     virtual bool isEditorOpen() const { return false; }
     // Per-frame editor event servicing. Control thread only.
     virtual void tickEditor() {}
+
+    // Automatable parameters, values normalized to 0..1. Control thread only.
+    virtual std::vector<PluginParamInfo> parameters() const { return {}; }
+    virtual bool parameterValue(std::uint32_t /*id*/, double& /*normalized*/) const {
+        return false;
+    }
+    // Audio thread: queues a value that takes effect on the next process()
+    // call. Must not allocate or lock.
+    virtual void setParameter(std::uint32_t /*id*/, double /*normalized*/) {}
 
     // Serialized plugin state (opaque bytes). Control thread only.
     virtual bool getState(std::vector<std::uint8_t>& /*out*/) const { return false; }
