@@ -36,6 +36,8 @@
 #include "core/commands/SetAudioInputRouteCommand.h"
 #include "core/commands/SetTrackOutputCommand.h"
 #include "engine/AudioAsset.h"
+#include "engine/Engine.h"
+#include "engine/ProjectIO.h"
 
 using namespace mxr;
 
@@ -1161,4 +1163,97 @@ TEST_CASE("a duplicated track's lanes point at its own Params") {
     CHECK(pluginParamId == 5);
     CHECK(project.params().value(dup.automation[1].param) == doctest::Approx(0.4f));
     CHECK(findPluginParamOwner(source, pluginParam) != nullptr);
+}
+
+TEST_CASE("undo stack version tracks the applied state") {
+    Project project;
+    UndoStack undo(project);
+    const ParamId volume = project.tracks().front().volumeParam;
+    CHECK(undo.version() == 0);
+
+    undo.perform(std::make_unique<SetParamCommand>(volume, 0.5f));
+    const std::uint64_t afterFirst = undo.version();
+    CHECK(afterFirst != 0);
+    undo.undo();
+    CHECK(undo.version() == 0);
+    undo.redo();
+    CHECK(undo.version() == afterFirst);
+
+    undo.perform(std::make_unique<SetParamCommand>(volume, 0.7f));
+    CHECK(undo.version() != afterFirst);
+    undo.undo();
+    CHECK(undo.version() == afterFirst);
+}
+
+TEST_CASE("tracks get a pan param that duplicates carry over") {
+    Project project;
+    const TrackId sourceId = project.tracks().front().id;
+    const ParamId pan = project.findTrack(sourceId)->panParam;
+    REQUIRE(pan != kInvalidParamId);
+    CHECK(project.params().find(pan)->range.min == doctest::Approx(-1.0f));
+    CHECK(project.master().panParam != kInvalidParamId);
+    project.params().setValue(pan, -0.5f);
+
+    AutomationClip lane;
+    lane.id = project.allocId();
+    lane.param = pan;
+    lane.points = {{0.0, -1.0f}, {4.0, 1.0f}};
+    REQUIRE(project.addAutomationClip(sourceId, lane));
+
+    Track copy = *project.findTrack(sourceId);
+    copy.id = project.allocId();
+    copy.automation.front().id = project.allocId();
+    project.insertTrackAt(copy, 1, 1.0f);
+    const Track& dup = *project.findTrack(copy.id);
+    CHECK(dup.panParam != pan);
+    CHECK(project.params().value(dup.panParam) == doctest::Approx(-0.5f));
+    CHECK(dup.automation.front().param == dup.panParam);
+}
+
+TEST_CASE("plugins are told the bar and time signature in effect") {
+    Project project;
+    Engine engine(project);
+    RenderPlan plan;
+    plan.timeSignatures = {{0.0, 4, 4}, {8.0, 3, 4}};
+
+    ProcessContext ctx;
+    ctx.positionBeats = 5.0;
+    engine.fillMusicalTime(ctx, &plan);
+    CHECK(ctx.timeSigNumerator == 4);
+    CHECK(ctx.barStartBeats == doctest::Approx(4.0));
+    CHECK(ctx.barNumber == 1);
+
+    ctx.positionBeats = 12.5;
+    engine.fillMusicalTime(ctx, &plan);
+    CHECK(ctx.timeSigNumerator == 3);
+    CHECK(ctx.timeSigDenominator == 4);
+    CHECK(ctx.barStartBeats == doctest::Approx(11.0));
+    CHECK(ctx.barNumber == 3);
+}
+
+TEST_CASE("saving over a project folder drops deleted tracks") {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "mxr_test_resave";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+
+    Project project;
+    Engine engine(project);
+    project.addTrack("Track 2");
+    const TrackId third = project.addTrack("Track 3");
+    project.params().setValue(project.tracks().front().panParam, 0.25f);
+    REQUIRE(saveProject(project, engine, dir.string()));
+    CHECK(fs::exists(dir / "track3"));
+
+    REQUIRE(project.removeTrack(third));
+    REQUIRE(saveProject(project, engine, dir.string()));
+    CHECK_FALSE(fs::exists(dir / "track3"));
+
+    Project loaded;
+    Engine loadedEngine(loaded);
+    REQUIRE(loadProject(loaded, loadedEngine, dir.string()));
+    CHECK(loaded.tracks().size() == 2);
+    CHECK(loaded.params().value(loaded.tracks().front().panParam) == doctest::Approx(0.25f));
+
+    fs::remove_all(dir, ec);
 }

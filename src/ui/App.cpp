@@ -22,6 +22,8 @@
 
 #include <GLFW/glfw3.h>
 
+#include <filesystem>
+#include <fstream>
 #include <iterator>
 
 #include "RmlUi_Backend.h"
@@ -73,6 +75,9 @@ double nowSeconds() {
 }
 
 constexpr double kSnapBeats = 0.25;
+// Timeline drag grid: half of the ruler's beat lines (an eighth note), which
+// the ruler draws at every quarter-note beat whatever the time signature.
+constexpr double kGridBeats = 0.5;
 
 constexpr int kPrLowNote = 24;   // C1
 constexpr int kPrHighNote = 96;  // C7
@@ -204,6 +209,12 @@ Rml::String formatTime(double seconds) {
 }
 
 double snap(double beats) {
+    return std::round(beats / kGridBeats) * kGridBeats;
+}
+
+// Fine 1/16 snap for things placed at the playhead (recording start, paste,
+// new clips), where moving to the nearest half bar would shift them noticeably.
+double snapFine(double beats) {
     return std::round(beats / kSnapBeats) * kSnapBeats;
 }
 
@@ -291,6 +302,7 @@ bool App::init() {
         glfwGetWindowContentScale(window, &contentScale, nullptr);
         if (contentScale > 0.0f) uiScale_ = contentScale;
         g_backendKeyCallback = glfwSetKeyCallback(window, &App::glfwKeyCallback);
+        glfwSetWindowCloseCallback(window, &App::glfwCloseCallback);
 
         // Open filling the monitor's work area. The backend applies the real
         // framebuffer size to the context on the first frame, so this takes
@@ -418,29 +430,31 @@ bool App::init() {
         });
     constructor.BindEventCallback(
         "open_project", [this](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
-            const std::string directory = pickFolder();
-            if (directory.empty()) return;
-            project_.transport().playing.store(false);
-            std::string error;
-            if (!loadProject(project_, engine_, directory, &error)) {
-                std::printf("mxr: load failed: %s\n", error.c_str());
-                return;
+            if (isDirty()) {
+                promptUnsaved(PendingAction::Open);
+            } else {
+                openProjectFromPicker();
             }
-            projectPath_ = directory;
-            undo_.clear();
-            selectedTrack_ = project_.tracks().empty() ? 0 : project_.tracks().front().id;
-            selectedClip_ = 0;
-            selectedNotes_.clear();
-            pianoTrack_ = pianoClip_ = 0;
-            closePianoRoll();
-            closeSlotWindow();
-            closeAutomationEditor();
-            closeAutomationPicker();
-            engine_.rebuildPlan(project_);
-            buildRulerTicks();
-            rebuildTimeline();
-            engine_.setArmedTrack(selectedTrack_);
-            std::printf("mxr: opened %s\n", directory.c_str());
+        });
+    constructor.BindEventCallback(
+        "recover_restore", [this](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
+            resolveRecovery(true);
+        });
+    constructor.BindEventCallback(
+        "recover_discard", [this](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
+            resolveRecovery(false);
+        });
+    constructor.BindEventCallback(
+        "unsaved_save", [this](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
+            resolveUnsaved(true, true);
+        });
+    constructor.BindEventCallback(
+        "unsaved_discard", [this](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
+            resolveUnsaved(false, true);
+        });
+    constructor.BindEventCallback(
+        "unsaved_cancel", [this](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
+            resolveUnsaved(false, false);
         });
     constructor.BindEventCallback(
         "toggle_keyboard", [this](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
@@ -538,6 +552,9 @@ bool App::init() {
     exportProgressFill_ = document_->GetElementById("ex-progress-fill");
     contextMenu_ = document_->GetElementById("context-menu");
     toast_ = document_->GetElementById("toast");
+    unsavedDialog_ = document_->GetElementById("unsaved-dialog");
+    unsavedModal_ = document_->GetElementById("unsaved-modal");
+    recoverDialog_ = document_->GetElementById("recover-dialog");
     autoWindow_ = document_->GetElementById("auto-window");
     autoList_ = document_->GetElementById("auto-list");
     autoEditor_ = document_->GetElementById("auto-editor");
@@ -547,6 +564,7 @@ bool App::init() {
     autoEditorRulerContent_ = document_->GetElementById("ae-ruler-content");
     autoEditorScroll_ = document_->GetElementById("ae-scroll");
     autoEditorTitle_ = document_->GetElementById("ae-title");
+    autoEditorValue_ = document_->GetElementById("ae-value");
     if (!ruler_ || !playhead_ || !rows_ || !timeline_ || !pianoRoll_ || !prKeys_ || !prGrid_)
         return false;
 
@@ -588,6 +606,7 @@ bool App::init() {
     if (!project_.tracks().empty()) selectTrack(project_.tracks().front().id);
     buildKeyboard();
     engine_.rebuildPlan(project_);
+    offerRecovery();
 
     document_->Show();
 
@@ -633,6 +652,13 @@ void App::shutdown() {
 }
 
 App* App::instance_ = nullptr;
+
+void App::glfwCloseCallback(GLFWwindow* window) {
+    App* self = instance_;
+    if (!self || self->allowClose_ || !self->isDirty() || self->exporting_) return;
+    glfwSetWindowShouldClose(window, GLFW_FALSE);
+    self->promptUnsaved(PendingAction::Quit);
+}
 
 void App::glfwKeyCallback(GLFWwindow* window, int key, int scancode, int action, int mods) {
     if (instance_ && !instance_->exporting_ && instance_->handleQwertyKey(key, action, mods)) return;
@@ -701,6 +727,39 @@ bool App::keyDownCallback(Rml::Context* /*context*/, Rml::Input::KeyIdentifier k
         }
         return false;
     }
+    if (!mod && (key == Rml::Input::KI_HOME || key == Rml::Input::KI_RETURN)) {
+        if (!alreadyDown) {
+            self->project_.transport().positionBeats.store(0.0);
+            self->lastPlayheadLeft_ = -1.0f;
+            self->timelineScrollX_ = 0.0;
+            self->applyTimelineScroll();
+            claim();
+        }
+        return false;
+    }
+    if (!mod && !shift && key == Rml::Input::KI_L) {
+        if (!alreadyDown) {
+            Transport& t = self->project_.transport();
+            if (t.loopEndBeats.load() - t.loopStartBeats.load() > 1e-6) {
+                t.loopEnabled.store(!t.loopEnabled.load());
+                self->updateLoopRegion();
+                self->showToast(t.loopEnabled.load() ? "Loop on" : "Loop off");
+            } else {
+                self->showToast("Drag on the ruler to set a loop first");
+            }
+            claim();
+        }
+        return false;
+    }
+    if (!mod && !shift && key == Rml::Input::KI_K) {
+        if (!alreadyDown) {
+            Transport& t = self->project_.transport();
+            t.metronome.store(!t.metronome.load());
+            self->showToast(t.metronome.load() ? "Metronome on" : "Metronome off");
+            claim();
+        }
+        return false;
+    }
     if (shift && key == Rml::Input::KI_D) {
         if (!alreadyDown) {
             self->duplicateSelection();
@@ -738,6 +797,8 @@ int App::run() {
             nextFrame = Clock::now();
         }
     }
+    // A clean exit: the user saved or chose to discard, so nothing to recover.
+    clearRecovery();
     return 0;
 }
 
@@ -753,6 +814,8 @@ void App::frame() {
     }
 
     syncModel();
+    updateWindowTitle();
+    autosaveTick();
 
     if (project_.revision() != lastRevision_ && !isEditingTrackName()) {
         engine_.rebuildPlan(project_);
@@ -1042,14 +1105,30 @@ void App::syncTempoControl() {
 void App::syncTrackHeaders() {
     if (dragMode_ == DragMode::Fader) return;
 
+    const double beat = project_.transport().positionBeats.load();
     for (const FaderRef& ref : faderRefs_) {
         const Track* track = project_.findTrack(ref.track);
         if (!track) continue;
         const Param* param = project_.params().find(track->volumeParam);
         if (!param) continue;
+        float volume = param->value;
+        const bool volumeAutomated = automatedValue(*track, track->volumeParam, beat, volume);
         const float range = param->range.max - param->range.min;
-        const float ratio = range > 0.0f ? (param->value - param->range.min) / range : 0.0f;
+        const float ratio =
+            range > 0.0f ? std::clamp((volume - param->range.min) / range, 0.0f, 1.0f) : 0.0f;
         ref.fill->SetProperty("width", std::to_string(static_cast<int>(ratio * 100.0f)) + "%");
+        if (Rml::Element* fader = ref.fill->GetParentNode()) {
+            fader->SetClass("automated", volumeAutomated);
+        }
+
+        float pan = project_.params().value(track->panParam);
+        const bool panAutomated = automatedValue(*track, track->panParam, beat, pan);
+        setPanFill(ref.panFill, pan);
+        if (ref.panFill) {
+            if (Rml::Element* panEl = ref.panFill->GetParentNode()) {
+                panEl->SetClass("automated", panAutomated);
+            }
+        }
     }
 }
 
@@ -1353,6 +1432,9 @@ Rml::ElementPtr App::buildTrackHeader(const Track& track, bool is_master) {
 
     header->AppendChild(std::move(top));
 
+    Rml::ElementPtr controls = document_->CreateElement("div");
+    controls->SetClass("track-controls", true);
+
     Rml::ElementPtr fader = document_->CreateElement("div");
     fader->SetClass("fader", true);
     fader->SetId(makeFaderId(track.id));
@@ -1361,9 +1443,25 @@ Rml::ElementPtr App::buildTrackHeader(const Track& track, bool is_master) {
     Rml::Element* fillRaw = fill.get();
     fader->AppendChild(std::move(fill));
     fader->AddEventListener("mousedown", this);
-    header->AppendChild(std::move(fader));
+    controls->AppendChild(std::move(fader));
 
-    faderRefs_.push_back(FaderRef{track.id, fillRaw});
+    Rml::ElementPtr pan = document_->CreateElement("div");
+    pan->SetClass("pan", true);
+    pan->SetId("pan:" + std::to_string(track.id));
+    pan->SetAttribute("title", "Pan (double-click to centre)");
+    Rml::ElementPtr panCenter = document_->CreateElement("div");
+    panCenter->SetClass("pan-center", true);
+    pan->AppendChild(std::move(panCenter));
+    Rml::ElementPtr panFill = document_->CreateElement("div");
+    panFill->SetClass("pan-fill", true);
+    Rml::Element* panFillRaw = panFill.get();
+    pan->AppendChild(std::move(panFill));
+    pan->AddEventListener("mousedown", this);
+    pan->AddEventListener("dblclick", this);
+    controls->AppendChild(std::move(pan));
+    header->AppendChild(std::move(controls));
+
+    faderRefs_.push_back(FaderRef{track.id, fillRaw, panFillRaw});
 
     if (!is_master) {
         Rml::ElementPtr source = document_->CreateElement("div");
@@ -1907,17 +2005,33 @@ void App::endWindowDrag() {
 
 void App::beginFaderDrag(Rml::Element* element, float mouse_x) {
     TrackId trackId = 0;
-    if (!parseFaderId(element->GetId(), trackId)) return;
+    const bool isPan = element->GetId().rfind("pan:", 0) == 0;
+    if (isPan) {
+        try {
+            trackId = std::stoull(element->GetId().substr(4));
+        } catch (...) {
+            return;
+        }
+    } else if (!parseFaderId(element->GetId(), trackId)) {
+        return;
+    }
 
     const Track* track = project_.findTrack(trackId);
     if (!track) return;
-    const Param* param = project_.params().find(track->volumeParam);
+    const ParamId paramId = isPan ? track->panParam : track->volumeParam;
+    const Param* param = project_.params().find(paramId);
     if (!param) return;
+    float automated = 0.0f;
+    if (automatedValue(*track, paramId, project_.transport().positionBeats.load(), automated)) {
+        showToast(isPan ? "Pan is automated here" : "Volume is automated here");
+        return;
+    }
 
     dragMode_ = DragMode::Fader;
+    faderIsPan_ = isPan;
     faderTrack_ = trackId;
-    faderParam_ = track->volumeParam;
-    faderFill_ = element->GetChild(0);
+    faderParam_ = paramId;
+    faderFill_ = isPan ? element->GetChild(1) : element->GetChild(0);
     faderMin_ = param->range.min;
     faderMax_ = param->range.max;
     faderOldValue_ = param->value;
@@ -1936,7 +2050,35 @@ void App::updateFader(float mouse_x) {
     const float ratio =
         std::clamp(static_cast<float>((mouse_x - fader->GetAbsoluteLeft()) / width), 0.0f, 1.0f);
     faderPendingValue_ = faderMin_ + ratio * (faderMax_ - faderMin_);
-    faderFill_->SetProperty("width", std::to_string(static_cast<int>(ratio * 100.0f)) + "%");
+    if (faderIsPan_) {
+        // Snap near the middle so dragging back to centre is easy.
+        if (std::fabs(faderPendingValue_) < 0.04f) faderPendingValue_ = 0.0f;
+        setPanFill(faderFill_, faderPendingValue_);
+    } else {
+        faderFill_->SetProperty("width", std::to_string(static_cast<int>(ratio * 100.0f)) + "%");
+    }
+}
+
+bool App::automatedValue(const Track& track, ParamId param, double beat, float& value) const {
+    const AutomationClip* active = nullptr;
+    for (const AutomationClip& lane : track.automation) {
+        if (lane.target != AutomationTarget::Param || lane.param != param) continue;
+        if (lane.points.empty()) continue;
+        if (beat >= lane.startBeats - 1e-9 && beat <= lane.startBeats + lane.lengthBeats + 1e-9) {
+            active = &lane;
+        }
+    }
+    if (!active) return false;
+    value = evaluateAutomation(active->points, beat, value);
+    return true;
+}
+
+void App::setPanFill(Rml::Element* fill, float pan) {
+    if (!fill) return;
+    pan = std::clamp(pan, -1.0f, 1.0f);
+    const float left = pan < 0.0f ? 50.0f + pan * 50.0f : 50.0f;
+    fill->SetProperty("left", std::to_string(left) + "%");
+    fill->SetProperty("width", std::to_string(std::fabs(pan) * 50.0f) + "%");
 }
 
 void App::updateDrag(float mouse_x, float mouse_y, bool snapSeek) {
@@ -2049,9 +2191,10 @@ void App::endDrag() {
         }
     } else if (dragMode_ == DragMode::Fader) {
         if (faderPendingValue_ != faderOldValue_) {
-            undo_.perform(
-                std::make_unique<SetParamCommand>(faderParam_, faderPendingValue_, "Set volume"));
+            undo_.perform(std::make_unique<SetParamCommand>(
+                faderParam_, faderPendingValue_, faderIsPan_ ? "Set pan" : "Set volume"));
         }
+        faderIsPan_ = false;
         faderFill_ = nullptr;
         faderParam_ = kInvalidParamId;
         faderTrack_ = 0;
@@ -2125,14 +2268,14 @@ void App::updateClipResize(float mouse_x) {
 
     Clip updated = original;
     if (dragMode_ == DragMode::ClipResizeRight) {
-        const double end = std::max(mouseBeat, original.startBeats + kSnapBeats);
+        const double end = std::max(mouseBeat, original.startBeats + kGridBeats);
         updated.lengthBeats = end - original.startBeats;
     } else {
-        const double start =
-            std::clamp(mouseBeat, 0.0, std::max(0.0, originalEnd - kSnapBeats));
+        const double minLength = kGridBeats;
+        const double start = std::clamp(mouseBeat, 0.0, std::max(0.0, originalEnd - minLength));
         const double delta = start - original.startBeats;
         updated.startBeats = start;
-        updated.lengthBeats = std::max(kSnapBeats, originalEnd - start);
+        updated.lengthBeats = std::max(minLength, originalEnd - start);
         if (updated.type == ClipType::Midi) {
             // Keep note positions fixed in the timeline by rebasing them on the
             // new clip start.
@@ -2268,7 +2411,7 @@ void App::addAudioClip(const std::string& source, const std::string& name, doubl
     Clip clip;
     clip.name = name;
     clip.source = source;
-    clip.startBeats = std::clamp(snap(project_.transport().positionBeats.load()), 0.0, timelineBeats_);
+    clip.startBeats = std::clamp(snapFine(project_.transport().positionBeats.load()), 0.0, timelineBeats_);
     clip.lengthBeats = lengthBeats;
 
     auto command = std::make_unique<AddClipCommand>(trackId, clip, "Add clip");
@@ -2326,7 +2469,7 @@ void App::addMidiClip() {
     Clip clip;
     clip.type = ClipType::Midi;
     clip.name = "MIDI";
-    clip.startBeats = std::clamp(snap(project_.transport().positionBeats.load()), 0.0, timelineBeats_);
+    clip.startBeats = std::clamp(snapFine(project_.transport().positionBeats.load()), 0.0, timelineBeats_);
     clip.lengthBeats = 4.0;
 
     auto command = std::make_unique<AddClipCommand>(trackId, clip, "Add MIDI clip");
@@ -2701,7 +2844,7 @@ void App::copySelection() {
 }
 
 void App::pasteClipboard() {
-    const double anchor = snap(project_.transport().positionBeats.load());
+    const double anchor = snapFine(project_.transport().positionBeats.load());
 
     if (pianoClip_ != 0) {
         if (noteClipboard_.empty()) return;
@@ -2752,21 +2895,191 @@ void App::pasteClipboard() {
     refreshClipSelection();
 }
 
-void App::saveProjectToChosen() {
+bool App::saveProjectToChosen() {
     std::string directory = projectPath_;
     if (directory.empty()) {
         directory = pickFolder();
-        if (directory.empty()) return;
+        if (directory.empty()) return false;
     }
     project_.transport().playing.store(false);
     std::string error;
     if (!saveProject(project_, engine_, directory, &error)) {
         std::printf("mxr: save failed: %s\n", error.c_str());
-        return;
+        showToast("Save failed: " + error);
+        return false;
     }
     projectPath_ = directory;
+    markSaved();
+    clearRecovery();
+    updateWindowTitle();
     std::printf("mxr: saved to %s\n", directory.c_str());
     showToast("Project saved");
+    return true;
+}
+
+void App::openProjectFromPicker() {
+    const std::string directory = pickFolder();
+    if (directory.empty()) return;
+    if (loadProjectFrom(directory)) {
+        projectPath_ = directory;
+        clearRecovery();
+        updateWindowTitle();
+    }
+}
+
+bool App::loadProjectFrom(const std::string& directory) {
+    project_.transport().playing.store(false);
+    std::string error;
+    if (!loadProject(project_, engine_, directory, &error)) {
+        std::printf("mxr: load failed: %s\n", error.c_str());
+        showToast("Couldn't open project: " + error);
+        // A failed load may have cleared the project part-way; show what is
+        // actually there rather than stale timeline elements.
+        undo_.clear();
+        markSaved();
+        engine_.rebuildPlan(project_);
+        buildRulerTicks();
+        rebuildTimeline();
+        return false;
+    }
+    undo_.clear();
+    markSaved();
+    selectedTrack_ = project_.tracks().empty() ? 0 : project_.tracks().front().id;
+    selectedClip_ = 0;
+    selectedNotes_.clear();
+    pianoTrack_ = pianoClip_ = 0;
+    closePianoRoll();
+    closeSlotWindow();
+    closeAutomationEditor();
+    closeAutomationPicker();
+    engine_.rebuildPlan(project_);
+    buildRulerTicks();
+    rebuildTimeline();
+    engine_.setArmedTrack(selectedTrack_);
+    std::printf("mxr: opened %s\n", directory.c_str());
+    return true;
+}
+
+std::string App::recoveryDirectory() {
+    namespace fs = std::filesystem;
+    const char* home = std::getenv("HOME");
+    if (!home || !*home) return {};
+#if defined(__APPLE__)
+    return (fs::path(home) / "Library" / "Application Support" / "mxr" / "recovery").string();
+#else
+    const char* xdg = std::getenv("XDG_DATA_HOME");
+    const fs::path base = (xdg && *xdg) ? fs::path(xdg) : fs::path(home) / ".local" / "share";
+    return (base / "mxr" / "recovery").string();
+#endif
+}
+
+void App::autosaveTick() {
+    constexpr double kAutosaveSeconds = 120.0;
+    const double now = nowSeconds();
+    if (lastAutosave_ == 0.0) lastAutosave_ = now;
+    if (now - lastAutosave_ < kAutosaveSeconds) return;
+    if (!isDirty() || recording_ || exporting_ || dragMode_ != DragMode::None) return;
+
+    const std::uint64_t touch = pluginParamTouchCounter().load(std::memory_order_relaxed);
+    lastAutosave_ = now;
+    if (undo_.version() == autosavedVersion_ && touch == autosavedTouchSerial_) return;
+
+    const std::string directory = recoveryDirectory();
+    if (directory.empty()) return;
+    std::string error;
+    if (!saveProject(project_, engine_, directory, &error, /*reuseExistingAudio=*/true)) {
+        std::printf("mxr: autosave failed: %s\n", error.c_str());
+        return;
+    }
+    std::ofstream info(std::filesystem::path(directory) / "recovery_info.csv");
+    info << "key,value\n";
+    if (!projectPath_.empty()) info << "path," << projectPath_ << "\n";
+    autosavedVersion_ = undo_.version();
+    autosavedTouchSerial_ = touch;
+}
+
+void App::clearRecovery() {
+    const std::string directory = recoveryDirectory();
+    if (directory.empty()) return;
+    std::error_code ec;
+    std::filesystem::remove_all(directory, ec);
+    autosavedVersion_ = 0;
+    autosavedTouchSerial_ = 0;
+}
+
+void App::offerRecovery() {
+    namespace fs = std::filesystem;
+    const std::string directory = recoveryDirectory();
+    std::error_code ec;
+    if (directory.empty() || !fs::exists(fs::path(directory) / "recovery_info.csv", ec)) {
+        clearRecovery();  // drop any half-written folder
+        return;
+    }
+    recoveredOriginalPath_.clear();
+    std::ifstream info(fs::path(directory) / "recovery_info.csv");
+    std::string line;
+    while (std::getline(info, line)) {
+        if (line.rfind("path,", 0) == 0) recoveredOriginalPath_ = line.substr(5);
+    }
+    if (!recoverDialog_) return;
+    recoverDialog_->SetClass("hidden", false);
+    if (unsavedModal_) unsavedModal_->SetClass("hidden", false);
+}
+
+void App::resolveRecovery(bool restore) {
+    if (recoverDialog_) recoverDialog_->SetClass("hidden", true);
+    if (unsavedModal_) unsavedModal_->SetClass("hidden", true);
+    if (restore && loadProjectFrom(recoveryDirectory())) {
+        // Save goes back to the original folder (or asks for one); until then
+        // the restored work counts as unsaved.
+        projectPath_ = recoveredOriginalPath_;
+        recoveredUnsaved_ = true;
+        showToast("Restored unsaved work");
+    }
+    clearRecovery();
+    updateWindowTitle();
+}
+
+void App::promptUnsaved(PendingAction action) {
+    pendingAction_ = action;
+    if (!unsavedDialog_) {
+        resolveUnsaved(false, false);
+        return;
+    }
+    unsavedDialog_->SetClass("hidden", false);
+    if (unsavedModal_) unsavedModal_->SetClass("hidden", false);
+}
+
+void App::resolveUnsaved(bool save, bool proceed) {
+    const PendingAction action = pendingAction_;
+    if (save && !saveProjectToChosen()) return;  // keep the dialog up
+    pendingAction_ = PendingAction::None;
+    if (unsavedDialog_) unsavedDialog_->SetClass("hidden", true);
+    if (unsavedModal_) unsavedModal_->SetClass("hidden", true);
+    if (proceed) runPendingAction(action);
+}
+
+void App::runPendingAction(PendingAction action) {
+    if (action == PendingAction::Quit) {
+        allowClose_ = true;
+        if (GLFWwindow* window = glfwGetCurrentContext()) glfwSetWindowShouldClose(window, GLFW_TRUE);
+    } else if (action == PendingAction::Open) {
+        openProjectFromPicker();
+    }
+}
+
+void App::updateWindowTitle() {
+    std::string title = "mxr";
+    if (!projectPath_.empty()) {
+        std::string name = projectPath_;
+        while (name.size() > 1 && name.back() == '/') name.pop_back();
+        const std::size_t slash = name.find_last_of('/');
+        title += " - " + (slash == std::string::npos ? name : name.substr(slash + 1));
+    }
+    if (isDirty()) title += " \xE2\x80\xA2";
+    if (title == windowTitle_) return;
+    windowTitle_ = title;
+    if (GLFWwindow* window = glfwGetCurrentContext()) glfwSetWindowTitle(window, title.c_str());
 }
 
 void App::showToast(const Rml::String& message) {
@@ -3656,7 +3969,7 @@ void App::startRecording(TrackId track_id) {
     recordingAudio_ = !track->instrument.has_value();
     recordingCountIn_ = false;
     const double recordStart =
-        std::clamp(snap(project_.transport().positionBeats.load()), 0.0, timelineBeats_);
+        std::clamp(snapFine(project_.transport().positionBeats.load()), 0.0, timelineBeats_);
     recordingStartBeat_ = recordStart;
     recordingNotes_.clear();
     recordingPitch_.clear();
@@ -4443,6 +4756,45 @@ void App::buildAudioRouteWindow() {
     }
 }
 
+std::string App::automationValueText(TrackId track_id, const AutomationClip& clip,
+                                     float value) const {
+    char buffer[64];
+    if (clip.target == AutomationTarget::PitchBend) {
+        std::snprintf(buffer, sizeof(buffer), "Bend %+.2f", value);
+        return buffer;
+    }
+    const Track* track = project_.findTrack(track_id);
+    if (track && clip.param == track->volumeParam) {
+        if (value <= 0.0001f) return "-inf dB";
+        std::snprintf(buffer, sizeof(buffer), "%.1f dB", 20.0 * std::log10(value));
+        return buffer;
+    }
+    if (track && clip.param == track->panParam) {
+        const int amount = static_cast<int>(std::lround(std::fabs(value) * 100.0f));
+        if (amount == 0) return "C";
+        std::snprintf(buffer, sizeof(buffer), "%c %d", value < 0.0f ? 'L' : 'R', amount);
+        return buffer;
+    }
+    if (track) {
+        std::uint32_t pluginParamId = 0;
+        if (const PluginSlot* slot = findPluginParamOwner(*track, clip.param, &pluginParamId)) {
+            std::string text;
+            if (engine_.pluginParameterText(slot->id, pluginParamId, value, text)) {
+                std::string escaped;
+                for (char c : text) {
+                    if (c == '<') escaped += "&lt;";
+                    else if (c == '>') escaped += "&gt;";
+                    else if (c == '&') escaped += "&amp;";
+                    else escaped += c;
+                }
+                return escaped;
+            }
+        }
+    }
+    std::snprintf(buffer, sizeof(buffer), "%d%%", static_cast<int>(std::lround(value * 100.0f)));
+    return buffer;
+}
+
 void App::autoTargetRange(const AutomationClip& clip, float& min_value, float& max_value) const {
     if (clip.target == AutomationTarget::PitchBend) {
         min_value = -1.0f;
@@ -4657,11 +5009,51 @@ void App::buildAutomationPicker() {
     };
     bool anything = false;
 
+    // "Learn": the parameter most recently moved in one of this track's plugin
+    // windows, so you can wiggle a knob and add it in one click.
+    if (filter.empty()) {
+        const PluginSlot* touchedSlot = nullptr;
+        std::uint32_t touchedParam = 0;
+        std::uint64_t bestSerial = 0;
+        auto consider = [&](const PluginSlot& slot) {
+            std::uint32_t paramId = 0;
+            std::uint64_t serial = 0;
+            if (engine_.pluginLastTouched(slot.id, paramId, serial) && serial > bestSerial) {
+                bestSerial = serial;
+                touchedSlot = &slot;
+                touchedParam = paramId;
+            }
+        };
+        if (track->instrument) consider(*track->instrument);
+        for (const PluginSlot& slot : track->inserts) consider(slot);
+        if (touchedSlot) {
+            for (const PluginParamInfo& param : engine_.pluginParameters(touchedSlot->id)) {
+                if (param.id != touchedParam) continue;
+                addRow("auto-section", "Last touched");
+                bool exists = false;
+                for (const PluginParamBinding& binding : touchedSlot->paramBindings) {
+                    if (binding.pluginParamId == param.id) {
+                        exists = project_.findAutomation(track->id, AutomationTarget::Param,
+                                                         binding.param) != nullptr;
+                    }
+                }
+                addItem(touchedSlot->name + ": " + param.name,
+                        "autoplug:" + std::to_string(touchedSlot->id) + ":" +
+                            std::to_string(param.id),
+                        exists);
+                anything = true;
+                break;
+            }
+        }
+    }
+
     {
         const Param* volume = project_.params().find(track->volumeParam);
+        const Param* pan = project_.params().find(track->panParam);
         const bool showVolume = volume && matches(volume->name);
+        const bool showPan = pan && matches(pan->name);
         const bool showPitch = track->id != kMasterTrackId && matches("Pitch Bend");
-        if (showVolume || showPitch) {
+        if (showVolume || showPan || showPitch) {
             addRow("auto-section", "Track");
             anything = true;
         }
@@ -4669,6 +5061,11 @@ void App::buildAutomationPicker() {
             const bool exists = project_.findAutomation(track->id, AutomationTarget::Param,
                                                         track->volumeParam) != nullptr;
             addItem(volume->name, "autoparam:" + std::to_string(track->volumeParam), exists);
+        }
+        if (showPan) {
+            const bool exists = project_.findAutomation(track->id, AutomationTarget::Param,
+                                                        track->panParam) != nullptr;
+            addItem(pan->name, "autoparam:" + std::to_string(track->panParam), exists);
         }
         if (showPitch) {
             const bool exists = project_.findAutomation(track->id, AutomationTarget::PitchBend,
@@ -4776,7 +5173,7 @@ void App::addPluginAutomation(TrackId track_id, std::uint64_t slot_id, std::uint
     selectTrack(track_id);
 }
 
-void App::addAutomationForTarget(TrackId track_id, AutomationTarget target) {
+void App::addAutomationForTarget(TrackId track_id, AutomationTarget target, ParamId param_id) {
     const Track* track = project_.findTrack(track_id);
     if (!track) return;
     if (track_id == kMasterTrackId && target == AutomationTarget::PitchBend) return;
@@ -4784,7 +5181,7 @@ void App::addAutomationForTarget(TrackId track_id, AutomationTarget target) {
     ParamId param = kInvalidParamId;
     std::string name;
     if (target == AutomationTarget::Param) {
-        param = track->volumeParam;
+        param = param_id != kInvalidParamId ? param_id : track->volumeParam;
         const Param* p = project_.params().find(param);
         name = p ? p->name : "Automation";
     } else {
@@ -4814,6 +5211,7 @@ void App::openAutomationEditor(TrackId track_id, AutomationClipId clip_id) {
     autoDragPoint_ = -1;
     autoPointDragging_ = false;
     if (autoEditorTitle_) autoEditorTitle_->SetInnerRML("Automation - " + clip->name);
+    if (autoEditorValue_) autoEditorValue_->SetInnerRML("");
     if (autoEditor_) autoEditor_->SetClass("hidden", false);
     buildAutomationEditor();
 }
@@ -5010,6 +5408,10 @@ void App::beginAutomationPointDrag(const Rml::String& element_id, float, float) 
     autoDragPending_ = autoDragOriginal_;
     autoPointDragging_ = true;
     dragMode_ = DragMode::AutoPoint;
+    if (autoEditorValue_) {
+        autoEditorValue_->SetInnerRML(
+            automationValueText(autoEditTrack_, *clip, autoDragPending_.value));
+    }
 }
 
 void App::updateAutomationPointDrag(float mouse_x, float mouse_y) {
@@ -5042,6 +5444,10 @@ void App::updateAutomationPointDrag(float mouse_x, float mouse_y) {
     autoDragPending_.beat = beat;
     autoDragPending_.value = maxv - t * (maxv - minv);
     autoEditPreview_.points[autoDragPoint_] = autoDragPending_;
+    if (autoEditorValue_) {
+        autoEditorValue_->SetInnerRML(
+            automationValueText(autoEditTrack_, autoEditPreview_, autoDragPending_.value));
+    }
     buildAutomationEditor();
 }
 
@@ -5088,10 +5494,12 @@ void App::updateAutomationResize(float mouse_x) {
 
     autoResizePending_ = autoResizeOriginal_;
     if (dragMode_ == DragMode::AutoResizeRight) {
-        const double newEnd = std::max(mouse_beat, autoResizeOriginal_.startBeats + kSnapBeats);
+        const double newEnd = std::max(
+            mouse_beat, autoResizeOriginal_.startBeats + kGridBeats);
         autoResizePending_.lengthBeats = newEnd - autoResizeOriginal_.startBeats;
     } else {
-        const double newStart = std::clamp(mouse_beat, 0.0, originalEnd - kSnapBeats);
+        const double newStart =
+            std::clamp(mouse_beat, 0.0, std::max(0.0, originalEnd - kGridBeats));
         const double delta = newStart - autoResizeOriginal_.startBeats;
         autoResizePending_.startBeats = newStart;
         autoResizePending_.lengthBeats = originalEnd - newStart;
@@ -5892,7 +6300,7 @@ void App::ProcessEvent(Rml::Event& event) {
             event.StopPropagation();
         } else if (id.rfind("clip:", 0) == 0) {
             beginClipDrag(element, mouse_x, event.GetParameter<int>("shift_key", 0) != 0);
-        } else if (id.rfind("fader:", 0) == 0) {
+        } else if (id.rfind("fader:", 0) == 0 || id.rfind("pan:", 0) == 0) {
             beginFaderDrag(element, mouse_x);
             event.StopPropagation();
         } else if (id.rfind("source:", 0) == 0) {
@@ -5920,8 +6328,8 @@ void App::ProcessEvent(Rml::Event& event) {
                 param = std::stoull(id.substr(10));
             } catch (...) {
             }
-            if (track && param == track->volumeParam) {
-                addAutomationForTarget(autoPickerTrack_, AutomationTarget::Param);
+            if (track && (param == track->volumeParam || param == track->panParam)) {
+                addAutomationForTarget(autoPickerTrack_, AutomationTarget::Param, param);
             }
             event.StopPropagation();
         } else if (id.rfind("autopitch:", 0) == 0) {
@@ -6211,6 +6619,19 @@ void App::ProcessEvent(Rml::Event& event) {
         Rml::Element* current = event.GetCurrentElement();
         if (!current) return;
         const Rml::String& id = current->GetId();
+        if (id.rfind("pan:", 0) == 0) {
+            try {
+                if (const Track* track = project_.findTrack(std::stoull(id.substr(4)))) {
+                    if (project_.params().value(track->panParam) != 0.0f) {
+                        undo_.perform(
+                            std::make_unique<SetParamCommand>(track->panParam, 0.0f, "Centre pan"));
+                    }
+                }
+            } catch (...) {
+            }
+            event.StopPropagation();
+            return;
+        }
         if (id.rfind("clip:", 0) == 0) {
             TrackId trackId = 0;
             ClipId clipId = 0;

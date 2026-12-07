@@ -130,6 +130,8 @@ void writeAutomation(const fs::path& dir, const Track& track) {
         std::string pluginParam;
         if (lane.target == AutomationTarget::PitchBend) {
             kind = "pitch";
+        } else if (lane.param == track.panParam) {
+            kind = "pan";
         } else if (lane.param != track.volumeParam) {
             std::uint32_t pluginParamId = 0;
             const PluginSlot* slot = findPluginParamOwner(track, lane.param, &pluginParamId);
@@ -219,6 +221,7 @@ void writeTrackCsv(const fs::path& dir, const Track& track, const Project& proje
     out << "name," << csvEscape(track.name) << "\n";
     out << "color," << track.color << "\n";
     out << "volume," << num(project.params().value(track.volumeParam)) << "\n";
+    out << "pan," << num(project.params().value(track.panParam)) << "\n";
     out << "mute," << (project.params().value(track.muteParam) > 0.5f ? 1 : 0) << "\n";
     out << "solo," << (project.params().value(track.soloParam) > 0.5f ? 1 : 0) << "\n";
     // Routing is stored as the destination's 1-based track folder index, or 0
@@ -341,6 +344,9 @@ void loadAutomation(const fs::path& dir, TrackId trackId, Project& project) {
             const float value = lane.points.empty() ? 0.0f : lane.points.front().value;
             lane.param = project.bindPluginParam(trackId, slotId, pluginParamId, lane.name, value);
             if (lane.param == kInvalidParamId) continue;
+        } else if (row[1] == "pan") {
+            lane.param = track ? track->panParam : kInvalidParamId;
+            lane.name = "Pan";
         } else if (lane.target == AutomationTarget::Param) {
             lane.param = track ? track->volumeParam : kInvalidParamId;
             lane.name = "Volume";
@@ -354,7 +360,7 @@ void loadAutomation(const fs::path& dir, TrackId trackId, Project& project) {
 } // namespace
 
 bool saveProject(const Project& project, const Engine& engine, const std::string& directory,
-                 std::string* error) {
+                 std::string* error, bool reuseExistingAudio) {
     std::error_code ec;
     fs::create_directories(directory, ec);
     if (ec) {
@@ -406,6 +412,7 @@ bool saveProject(const Project& project, const Engine& engine, const std::string
 
         std::ofstream out(trackDir / "clips.csv");
         out << "clip_id,name,type,file,start_beats,length_beats,offset_seconds\n";
+        std::set<std::string> clipFiles;
         for (const Clip& clip : track.clips) {
             std::string file;
             if (clip.type == ClipType::Midi) {
@@ -413,10 +420,14 @@ bool saveProject(const Project& project, const Engine& engine, const std::string
                 writeMidiClip(trackDir / file, clip);
             } else {
                 file = "audio_clip_" + std::to_string(clip.id) + ".wav";
-                if (std::shared_ptr<const AudioClipData> data = engine.asset(clip.source)) {
-                    writeWav(trackDir / file, *data);
+                const bool reuse = reuseExistingAudio && fs::exists(trackDir / file, ec);
+                if (!reuse) {
+                    if (std::shared_ptr<const AudioClipData> data = engine.asset(clip.source)) {
+                        writeWav(trackDir / file, *data);
+                    }
                 }
             }
+            clipFiles.insert(file);
             out << clip.id << "," << csvEscape(clip.name) << ","
                 << (clip.type == ClipType::Midi ? "midi" : "audio") << "," << csvEscape(file) << ","
                 << num(clip.startBeats) << "," << num(clip.lengthBeats) << ","
@@ -424,7 +435,28 @@ bool saveProject(const Project& project, const Engine& engine, const std::string
         }
 
         writeAutomation(trackDir, track);
+        out.close();
+
+        for (const auto& entry : fs::directory_iterator(trackDir, ec)) {
+            const std::string name = entry.path().filename().string();
+            const bool clipFile =
+                (name.rfind("audio_clip_", 0) == 0 && entry.path().extension() == ".wav") ||
+                (name.rfind("midi_clip_", 0) == 0 && entry.path().extension() == ".csv");
+            if (clipFile && clipFiles.count(name) == 0) fs::remove(entry.path(), ec);
+        }
     }
+
+    // Drop trackN folders beyond the current track count (left by an earlier
+    // save with more tracks); loading would otherwise resurrect them.
+    const int trackCount = static_cast<int>(project.tracks().size());
+    std::vector<fs::path> staleTracks;
+    for (const auto& entry : fs::directory_iterator(directory, ec)) {
+        const std::string name = entry.path().filename().string();
+        if (!entry.is_directory() || name.rfind("track", 0) != 0 || name.size() <= 5) continue;
+        if (name.find_first_not_of("0123456789", 5) != std::string::npos) continue;
+        if (trackFolderIndex(entry.path()) > trackCount) staleTracks.push_back(entry.path());
+    }
+    for (const fs::path& path : staleTracks) fs::remove_all(path, ec);
 
     {
         const fs::path masterDir = fs::path(directory) / "master";
@@ -494,6 +526,7 @@ bool loadProject(Project& project, Engine& engine, const std::string& directory,
     for (const fs::path& trackDir : trackDirs) {
         std::string trackName = "Track";
         float volume = 1.0f;
+        float pan = 0.0f;
         int color = -1;
         int outputIndex = 0;
         float mute = 0.0f;
@@ -502,6 +535,7 @@ bool loadProject(Project& project, Engine& engine, const std::string& directory,
             if (row.size() < 2) continue;
             if (row[0] == "name") trackName = row[1];
             else if (row[0] == "volume") volume = static_cast<float>(toDouble(row, 1, 1.0));
+            else if (row[0] == "pan") pan = static_cast<float>(toDouble(row, 1, 0.0));
             else if (row[0] == "color") color = toInt(row, 1, -1);
             else if (row[0] == "output") outputIndex = toInt(row, 1, 0);
             else if (row[0] == "mute") mute = static_cast<float>(toDouble(row, 1, 0.0));
@@ -513,6 +547,7 @@ bool loadProject(Project& project, Engine& engine, const std::string& directory,
         pendingRouting.emplace_back(trackId, outputIndex);
         if (const Track* track = project.findTrack(trackId)) {
             project.params().setValue(track->volumeParam, volume);
+            project.params().setValue(track->panParam, pan);
             project.params().setValue(track->muteParam, mute);
             project.params().setValue(track->soloParam, solo);
             if (color >= 0) project.setTrackColor(trackId, color);
@@ -562,6 +597,9 @@ bool loadProject(Project& project, Engine& engine, const std::string& directory,
             if (row.size() >= 2 && row[0] == "volume") {
                 project.params().setValue(project.master().volumeParam,
                                           static_cast<float>(toDouble(row, 1, 1.0)));
+            } else if (row.size() >= 2 && row[0] == "pan") {
+                project.params().setValue(project.master().panParam,
+                                          static_cast<float>(toDouble(row, 1, 0.0)));
             } else if (row.size() >= 2 && row[0] == "mute") {
                 project.params().setValue(project.master().muteParam,
                                           static_cast<float>(toDouble(row, 1, 0.0)));

@@ -318,8 +318,18 @@ public:
             std::llround((ctx.samplePosition / sampleRate_) * (double)CLAP_SECTIME_FACTOR));
         transport_.tempo = ctx.tempo;
         transport_.tempo_inc = 0.0;
-        transport_.tsig_num = 4;
-        transport_.tsig_denom = 4;
+        transport_.tsig_num = static_cast<std::uint16_t>(ctx.timeSigNumerator);
+        transport_.tsig_denom = static_cast<std::uint16_t>(ctx.timeSigDenominator);
+        transport_.bar_start = static_cast<clap_beattime>(
+            std::llround(ctx.barStartBeats * (double)CLAP_BEATTIME_FACTOR));
+        transport_.bar_number = ctx.barNumber;
+        if (ctx.looping) {
+            transport_.flags |= CLAP_TRANSPORT_IS_LOOP_ACTIVE;
+            transport_.loop_start_beats = static_cast<clap_beattime>(
+                std::llround(ctx.loopStartBeats * (double)CLAP_BEATTIME_FACTOR));
+            transport_.loop_end_beats = static_cast<clap_beattime>(
+                std::llround(ctx.loopEndBeats * (double)CLAP_BEATTIME_FACTOR));
+        }
 
         clap_process_t proc{};
         proc.steady_time = steadyTime_;
@@ -436,6 +446,24 @@ public:
         paramEvents_[index] = event;
         eventKind_[index] = 2;
         pendingEventCount_ = index + 1;
+    }
+
+    bool parameterText(std::uint32_t id, double normalized, std::string& out) const override {
+        if (!params_ || !plugin_ || !params_->value_to_text) return false;
+        const ParamRangeEntry* range = findParamRange(id);
+        if (!range) return false;
+        double plain = range->min + std::clamp(normalized, 0.0, 1.0) * (range->max - range->min);
+        if (range->stepped) plain = std::round(plain);
+        char text[128] = {};
+        if (!params_->value_to_text(plugin_, id, plain, text, sizeof(text))) return false;
+        out = text;
+        return !out.empty();
+    }
+
+    bool lastTouchedParameter(std::uint32_t& id, std::uint64_t& serial) const override {
+        serial = touch_.serial.load(std::memory_order_acquire);
+        id = touch_.id.load(std::memory_order_relaxed);
+        return serial != 0;
     }
 
     bool getState(std::vector<std::uint8_t>& out) const override {
@@ -616,8 +644,19 @@ private:
         if (self->eventKind_[index] == 2) return &self->paramEvents_[index].header;
         return &self->midiEvents_[index].header;
     }
-    static bool CLAP_ABI outputEventsPush(const clap_output_events_t*, const clap_event_header_t*) {
-        return false;
+    // Parameter edits made in the plugin's own window arrive here during
+    // processing; record them for "learn" and unsaved-change tracking.
+    static bool CLAP_ABI outputEventsPush(const clap_output_events_t* list,
+                                          const clap_event_header_t* event) {
+        if (!event || event->space_id != CLAP_CORE_EVENT_SPACE_ID) return true;
+        auto* self = static_cast<ClapInstance*>(list->ctx);
+        if (event->type == CLAP_EVENT_PARAM_GESTURE_BEGIN) {
+            self->touch_.record(
+                reinterpret_cast<const clap_event_param_gesture_t*>(event)->param_id);
+        } else if (event->type == CLAP_EVENT_PARAM_VALUE) {
+            self->touch_.record(reinterpret_cast<const clap_event_param_value_t*>(event)->param_id);
+        }
+        return true;
     }
 
     struct ParamRangeEntry {
@@ -672,6 +711,7 @@ private:
     const clap_plugin_state_t* state_ = nullptr;
     const clap_plugin_params_t* params_ = nullptr;
     std::vector<ParamRangeEntry> paramRanges_;
+    ParamTouch touch_;
 
     bool instrument_ = false;
     bool noteDialectClap_ = true;

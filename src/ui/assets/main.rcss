@@ -435,11 +435,51 @@ button.primary:hover {
 	color: #e8e8ee;
 }
 
+.track-controls {
+	display: flex;
+	align-items: center;
+	margin: 0 10dp;
+}
+
 .fader {
-	width: 180dp;
+	flex: 1 1 auto;
 	height: 14dp;
-	margin-left: 10dp;
 	background: #2a2d3a;
+}
+
+.pan {
+	position: relative;
+	flex: 0 0 44dp;
+	height: 14dp;
+	margin-left: 6dp;
+	background: #2a2d3a;
+}
+
+.pan:hover {
+	background: #343849;
+}
+
+.pan-center {
+	position: absolute;
+	left: 50%;
+	top: 0;
+	width: 1dp;
+	height: 100%;
+	background: #5a6280;
+}
+
+.fader.automated .fader-fill,
+.pan.automated .pan-fill {
+	background: #d97cc0;
+}
+
+.pan-fill {
+	position: absolute;
+	top: 0;
+	left: 50%;
+	width: 0;
+	height: 100%;
+	background: #c8a24a;
 }
 
 .fader-fill {
@@ -942,6 +982,54 @@ scrollbarcorner {
 	bottom: 0;
 	background-color: rgba(0, 0, 0, 60);
 	z-index: 19;
+}
+
+#unsaved-modal {
+	position: absolute;
+	left: 0;
+	top: 0;
+	right: 0;
+	bottom: 0;
+	background-color: rgba(0, 0, 0, 60);
+	z-index: 49;
+}
+
+#unsaved-dialog,
+#recover-dialog {
+	position: absolute;
+	left: 50%;
+	top: 160dp;
+	margin-left: -190dp;
+	width: 380dp;
+	box-sizing: border-box;
+	background: #1b1d27;
+	border: 1dp #454b63;
+	padding: 16dp;
+	z-index: 50;
+}
+
+#unsaved-title {
+	font-size: 15dp;
+	color: #e8e8ee;
+	margin-bottom: 6dp;
+}
+
+#unsaved-text {
+	font-size: 12dp;
+	margin-bottom: 16dp;
+}
+
+#unsaved-actions {
+	display: flex;
+	justify-content: flex-end;
+}
+
+#unsaved-actions button {
+	margin-left: 8dp;
+}
+
+#unsaved-actions button.primary {
+	width: auto;
 }
 
 #ex-header {
@@ -1480,6 +1568,12 @@ button.sponsor-btn:hover {
 	flex: 1 1 auto;
 	font-size: 14dp;
 	color: #e8e8ee;
+}
+
+#ae-value {
+	margin-left: 10dp;
+	font-size: 12dp;
+	color: #ff9de2;
 }
 
 #ae-header .muted {

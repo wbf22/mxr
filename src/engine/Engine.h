@@ -62,9 +62,11 @@ struct RenderTrack {
     // range (a later clip overrides an earlier one in the overlap). Empty means
     // the static value/behavior is used.
     std::vector<AutomationClip> gainAutomation;
+    std::vector<AutomationClip> panAutomation;
     std::vector<AutomationClip> pitchAutomation;
     std::vector<RenderPluginAutomation> pluginAutomation;
     mutable std::atomic<float> gain{1.0f};
+    mutable std::atomic<float> pan{0.0f};
     // Output gate: false when this track's output must not reach its
     // destination. Set by a mute (which therefore silences everything routed
     // into this track too), or by another track's solo moving this one off the
@@ -118,6 +120,9 @@ public:
     }
 
     void rebuildPlan(const Project& project);
+    // Fills the time signature, bar and loop fields of `ctx` from its
+    // positionBeats. Audio-thread safe.
+    void fillMusicalTime(ProcessContext& ctx, const RenderPlan* plan) const;
     void setTrackGain(TrackId id, float gain);
     void syncTrackGains(const Project& project);
 
@@ -161,6 +166,10 @@ public:
     // values. Control thread only; empty/false when the instance isn't loaded.
     std::vector<PluginParamInfo> pluginParameters(std::uint64_t slotId) const;
     bool pluginParameterValue(std::uint64_t slotId, std::uint32_t paramId, double& out) const;
+    bool pluginParameterText(std::uint64_t slotId, std::uint32_t paramId, double normalized,
+                             std::string& out) const;
+    bool pluginLastTouched(std::uint64_t slotId, std::uint32_t& paramId,
+                           std::uint64_t& serial) const;
 
     // Hosted plugin state (opaque bytes), control thread only.
     bool pluginState(std::uint64_t slotId, std::vector<std::uint8_t>& out) const;

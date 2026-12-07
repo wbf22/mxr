@@ -58,6 +58,9 @@ Here are some of the most useful tips that you'll want to know
 - **open a plugin**: hit the open button on a plugin or insturment in the track header
 - **looping**: you can loop a section of a song by click and dragging on the measure bar at the top of the timeline. Double click the loop to remove it
 - **mute/solo**: mute or solo a track by hitting the `m` or `s` buttons on the track header
+- **pan**: drag the small slider next to a track's volume fader; double click it to centre
+- **shortcuts**: `space` play/pause, `home` or `enter` back to the start, `l` toggle the loop, `k` toggle the metronome
+- **automate a plugin knob**: move the knob in the plugin's window, then open `+ Automation` on its track. It's listed at the top under "Last touched"
 - **change time signature**: drag the line on the timeline to where you want to make the time signature change (or to the beginning if you just want to change the starting time signature) and change the dropdown by `time` at the top. To get rid of it later, go to the same spot and change it to the same time signature as the measures before it
 - **change tempo**: drag the line on the timeline to where you want to make the tempo change (or to the beginning if you just want to change the starting tempo) and change the dropdown by `tempo` at the top. To get rid of it later, go to the same spot and change it to the same tempo as the measures before it
 - **count in**: you can have a count in before recording by enabling the metronome. It will count in a measure before your current position on the timeline before starting. To record without a count in you have to disable the metronome. 

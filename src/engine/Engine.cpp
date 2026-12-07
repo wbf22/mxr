@@ -15,6 +15,7 @@ namespace mxr {
 namespace {
 
 constexpr double kTwoPi = 6.283185307179586;
+constexpr double kClipEdgeFadeSeconds = 0.003;
 
 double midiFrequency(int pitch) {
     return 440.0 * std::pow(2.0, (pitch - 69) / 12.0);
@@ -259,16 +260,32 @@ void Engine::renderTrackSources(const RenderTrack& track, const std::vector<Temp
         const float gain = clip.gain;
         const double offsetFrames = clip.offsetSeconds * sampleRate_;
 
+        // Short linear fades where the clip cuts into the audio, so trimmed
+        // edges don't click. An untrimmed start keeps its attack intact.
+        const double fadeFrames =
+            std::min(kClipEdgeFadeSeconds * sampleRate_, (clipEndFrames - clipStartFrames) * 0.5);
+        const bool fadeIn = clip.offsetSeconds > 1e-9;
+
         for (long long i = firstSample; i < lastSample; ++i) {
             const long long assetFrame =
                 static_cast<long long>(std::floor(static_cast<double>(i) - clipStartFrames +
                                                   offsetFrames));
             if (assetFrame < 0 || static_cast<std::size_t>(assetFrame) >= assetFrames) continue;
 
+            float envelope = gain;
+            if (fadeFrames > 0.0) {
+                const double fromStart = static_cast<double>(i) - clipStartFrames;
+                const double toEnd = clipEndFrames - static_cast<double>(i);
+                double ramp = 1.0;
+                if (fadeIn && fromStart < fadeFrames) ramp = fromStart / fadeFrames;
+                if (toEnd < fadeFrames) ramp = std::min(ramp, toEnd / fadeFrames);
+                envelope = static_cast<float>(gain * std::max(0.0, ramp));
+            }
+
             const float* src =
                 &clip.data->samples[static_cast<std::size_t>(assetFrame) * assetChannels];
-            scratch[0][i] += src[0] * gain;
-            scratch[1][i] += (assetChannels > 1 ? src[1] : src[0]) * gain;
+            scratch[0][i] += src[0] * envelope;
+            scratch[1][i] += (assetChannels > 1 ? src[1] : src[0]) * envelope;
         }
     }
 
@@ -368,6 +385,21 @@ void Engine::renderInstrumentMidi(const RenderTrack& track, const std::vector<Te
 
 namespace {
 
+// Balance-style pan: the far side is attenuated linearly and the near side is
+// left alone, so a centred track is unchanged and stereo sources keep their
+// image.
+void panGains(float pan, float gain, float& left, float& right) {
+    pan = std::clamp(pan, -1.0f, 1.0f);
+    left = gain * (pan > 0.0f ? 1.0f - pan : 1.0f);
+    right = gain * (pan < 0.0f ? 1.0f + pan : 1.0f);
+}
+
+float trackPan(const RenderTrack& track, double beat) {
+    const float pan = track.pan.load(std::memory_order_relaxed);
+    if (track.panAutomation.empty()) return pan;
+    return evaluateAutomation(track.panAutomation, beat, pan);
+}
+
 void applyPluginAutomation(const RenderTrack& track, double beat) {
     for (const RenderPluginAutomation& lane : track.pluginAutomation) {
         const float value = evaluateAutomation(lane.clips, beat, -1.0f);
@@ -444,9 +476,12 @@ void Engine::processTrack(const RenderPlan& plan, std::size_t index,
         dstL = masterScratch_[0].data();
         dstR = masterScratch_[1].data();
     }
+    float gainL = gain;
+    float gainR = gain;
+    panGains(trackPan(track, ctx.positionBeats), gain, gainL, gainR);
     for (int i = 0; i < count; ++i) {
-        dstL[i] += bus[i] * gain;
-        dstR[i] += bus[kScratchFrames + i] * gain;
+        dstL[i] += bus[i] * gainL;
+        dstR[i] += bus[kScratchFrames + i] * gainR;
     }
 }
 
@@ -479,6 +514,7 @@ void Engine::renderIdle(float* interleaved, int channels, int frames) {
         ctx.tempo = tempo;
         ctx.samplePosition = blockStartFrame + base;
         ctx.playing = false;
+        fillMusicalTime(ctx, plan);
 
         // Instruments stay live while stopped; timeline clips are not played.
         for (std::size_t index : plan->order) {
@@ -505,10 +541,13 @@ void Engine::applyMaster(const RenderPlan* plan, float* interleaved, int channel
             gain = evaluateAutomation(plan->master->gainAutomation, ctx.positionBeats, gain);
         }
         if (plan->master->mute.load(std::memory_order_relaxed)) gain = 0.0f;
+        float gainL = gain;
+        float gainR = gain;
+        panGains(trackPan(*plan->master, ctx.positionBeats), gain, gainL, gainR);
         for (int i = 0; i < count; ++i) {
-            interleaved[i * channels] += bus[0][i] * gain;
+            interleaved[i * channels] += bus[0][i] * gainL;
             if (channels > 1) {
-                interleaved[i * channels + 1] += bus[1][i] * gain;
+                interleaved[i * channels + 1] += bus[1][i] * gainR;
             }
         }
         return;
@@ -630,6 +669,37 @@ void Engine::buildMetronomeClicks() {
     };
     fill(metroAccent_, 1568.0, 0.6f);
     fill(metroTick_, 988.0, 0.42f);
+}
+
+void Engine::fillMusicalTime(ProcessContext& ctx, const RenderPlan* plan) const {
+    static const std::vector<TimeSignature> kDefaultSigs{{0.0, 4, 4}};
+    const std::vector<TimeSignature>& sigs =
+        (plan && !plan->timeSignatures.empty()) ? plan->timeSignatures : kDefaultSigs;
+
+    const double beat = ctx.positionBeats;
+    int bars = 0;
+    for (std::size_t i = 0; i < sigs.size(); ++i) {
+        const TimeSignature& ts = sigs[i];
+        const double barLength = std::max(1e-6, ts.numerator * 4.0 / ts.denominator);
+        const bool last = i + 1 == sigs.size() || sigs[i + 1].positionBeats > beat + 1e-9;
+        if (last) {
+            const double barsIn = std::floor((beat - ts.positionBeats) / barLength + 1e-9);
+            ctx.timeSigNumerator = ts.numerator;
+            ctx.timeSigDenominator = ts.denominator;
+            ctx.barStartBeats = ts.positionBeats + barsIn * barLength;
+            ctx.barNumber = bars + static_cast<int>(barsIn);
+            break;
+        }
+        bars += static_cast<int>(
+            std::ceil((sigs[i + 1].positionBeats - ts.positionBeats) / barLength - 1e-9));
+    }
+
+    const Transport& transport = project_.transport();
+    const double loopStart = transport.loopStartBeats.load(std::memory_order_relaxed);
+    const double loopEnd = transport.loopEndBeats.load(std::memory_order_relaxed);
+    ctx.looping = transport.loopEnabled.load(std::memory_order_relaxed) && loopEnd > loopStart;
+    ctx.loopStartBeats = loopStart;
+    ctx.loopEndBeats = loopEnd;
 }
 
 void Engine::resetMetronomeSchedule(double beat) {
@@ -786,6 +856,7 @@ void Engine::render(float* interleaved, int channels, int frames) {
             ctx.tempo = tempo;
             ctx.samplePosition = std::max(0.0, seconds * sampleRate_);
             ctx.playing = true;
+            fillMusicalTime(ctx, plan);
 
             for (std::size_t index : plan->order) {
                 processTrack(*plan, index, tempoMap, seconds, count, ctx, /*renderTimeline=*/true,
@@ -800,6 +871,7 @@ void Engine::render(float* interleaved, int channels, int frames) {
             masterCtx.tempo = tempo;
             masterCtx.samplePosition = std::max(0.0, seconds * sampleRate_);
             masterCtx.playing = true;
+            fillMusicalTime(masterCtx, plan);
             applyMaster(plan, interleaved + static_cast<std::size_t>(base) * channels, channels,
                         count, masterCtx);
         }
@@ -900,6 +972,7 @@ bool Engine::renderSongChunk(long long maxFrames) {
         ctx.tempo = tempo;
         ctx.samplePosition = offlineSeconds_ * sampleRate_;
         ctx.playing = true;
+        fillMusicalTime(ctx, &plan);
 
         for (std::size_t index : plan.order) {
             processTrack(plan, index, tempoMap, offlineSeconds_, n, ctx, /*renderTimeline=*/true,
@@ -984,7 +1057,7 @@ void Engine::rebuildPlan(const Project& project) {
     auto bakePluginAutomation = [&](const Track& track, RenderTrack& render) {
         for (const AutomationClip& lane : track.automation) {
             if (lane.target != AutomationTarget::Param || lane.points.empty()) continue;
-            if (lane.param == track.volumeParam) continue;
+            if (lane.param == track.volumeParam || lane.param == track.panParam) continue;
             std::uint32_t pluginParamId = 0;
             const PluginSlot* slot = findPluginParamOwner(track, lane.param, &pluginParamId);
             if (!slot) continue;
@@ -1060,6 +1133,8 @@ void Engine::rebuildPlan(const Project& project) {
             if (lane.points.empty()) continue;
             if (lane.target == AutomationTarget::Param && lane.param == track.volumeParam) {
                 renderTrack->gainAutomation.push_back(lane);
+            } else if (lane.target == AutomationTarget::Param && lane.param == track.panParam) {
+                renderTrack->panAutomation.push_back(lane);
             } else if (lane.target == AutomationTarget::PitchBend) {
                 renderTrack->pitchAutomation.push_back(lane);
             }
@@ -1125,6 +1200,9 @@ void Engine::rebuildPlan(const Project& project) {
         if (lane.points.empty()) continue;
         if (lane.target == AutomationTarget::Param && lane.param == project.master().volumeParam) {
             masterRender->gainAutomation.push_back(lane);
+        } else if (lane.target == AutomationTarget::Param &&
+                   lane.param == project.master().panParam) {
+            masterRender->panAutomation.push_back(lane);
         }
     }
     bakePluginAutomation(project.master(), *masterRender);
@@ -1188,6 +1266,20 @@ bool Engine::pluginParameterValue(std::uint64_t slotId, std::uint32_t paramId,
     return it->second->parameterValue(paramId, out);
 }
 
+bool Engine::pluginParameterText(std::uint64_t slotId, std::uint32_t paramId, double normalized,
+                                 std::string& out) const {
+    auto it = pluginInstances_.find(slotId);
+    if (it == pluginInstances_.end()) return false;
+    return it->second->parameterText(paramId, normalized, out);
+}
+
+bool Engine::pluginLastTouched(std::uint64_t slotId, std::uint32_t& paramId,
+                               std::uint64_t& serial) const {
+    auto it = pluginInstances_.find(slotId);
+    if (it == pluginInstances_.end()) return false;
+    return it->second->lastTouchedParameter(paramId, serial);
+}
+
 bool Engine::pluginState(std::uint64_t slotId, std::vector<std::uint8_t>& out) const {
     auto it = pluginInstances_.find(slotId);
     if (it == pluginInstances_.end()) return false;
@@ -1229,6 +1321,8 @@ void Engine::applyTrackStates(const RenderPlan& plan, const Project& project) {
         anySolo = anySolo || solo[i] != 0;
         plan.tracks[i]->gain.store(project.params().value(track->volumeParam),
                                    std::memory_order_relaxed);
+        plan.tracks[i]->pan.store(project.params().value(track->panParam),
+                                  std::memory_order_relaxed);
     }
 
     auto destOf = [&](std::size_t i) -> int { return plan.tracks[i]->outputIndex; };
@@ -1283,6 +1377,8 @@ void Engine::applyTrackStates(const RenderPlan& plan, const Project& project) {
     if (plan.master) {
         plan.master->gain.store(project.params().value(project.master().volumeParam),
                                 std::memory_order_relaxed);
+        plan.master->pan.store(project.params().value(project.master().panParam),
+                               std::memory_order_relaxed);
         plan.master->mute.store(project.params().value(project.master().muteParam) > 0.5f,
                                 std::memory_order_relaxed);
     }

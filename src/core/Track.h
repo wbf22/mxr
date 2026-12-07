@@ -69,6 +69,7 @@ struct Track {
     // Index into the UI's ROYGBIV track palette. 0..kTrackColorCount-1.
     int color = 0;
     ParamId volumeParam = kInvalidParamId;
+    ParamId panParam = kInvalidParamId;  // -1 (left) .. 1 (right)
     ParamId muteParam = kInvalidParamId;
     ParamId soloParam = kInvalidParamId;
     // Where this track's post-fader output is sent. kMasterTrackId (the default)

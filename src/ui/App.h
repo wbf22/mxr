@@ -41,6 +41,7 @@ struct UiModel {
 struct FaderRef {
     TrackId track = 0;
     Rml::Element* fill = nullptr;
+    Rml::Element* panFill = nullptr;
 };
 
 class App : public Rml::EventListener {
@@ -60,6 +61,7 @@ public:
     // Wraps the backend's GLFW key callback so the on-screen keyboard can read
     // raw keys (the backend maps no punctuation keys to RmlUi identifiers).
     static void glfwKeyCallback(GLFWwindow* window, int key, int scancode, int action, int mods);
+    static void glfwCloseCallback(GLFWwindow* window);
 
 private:
     enum class DragMode {
@@ -153,6 +155,10 @@ private:
     void updateClipResize(float mouse_x);
     void endClipResize();
     void beginFaderDrag(Rml::Element* element, float mouse_x);
+    void setPanFill(Rml::Element* fill, float pan);
+    // The value an automation lane on `param` drives at `beat`, if one covers it
+    // (mirrors the engine: the last covering lane wins).
+    bool automatedValue(const Track& track, ParamId param, double beat, float& value) const;
     void updateDrag(float mouse_x, float mouse_y, bool snapSeek);
     void updateFader(float mouse_x);
     void endDrag();
@@ -222,7 +228,8 @@ private:
     void buildAutomationPicker();
     AutomationClip newAutomationClip(float initial) const;
     void addPluginAutomation(TrackId track_id, std::uint64_t slot_id, std::uint32_t param_id);
-    void addAutomationForTarget(TrackId track_id, AutomationTarget target);
+    void addAutomationForTarget(TrackId track_id, AutomationTarget target,
+                                ParamId param = kInvalidParamId);
     void openAutomationEditor(TrackId track_id, AutomationClipId clip_id);
     void closeAutomationEditor();
     void buildAutomationEditor();
@@ -241,6 +248,10 @@ private:
     void renderAutomationCurve(Rml::Element* container, const AutomationClip& clip,
                                double height, float min_value, float max_value);
     void autoTargetRange(const AutomationClip& clip, float& min_value, float& max_value) const;
+    // Human-readable value for a lane: the plugin's own text for plugin
+    // parameters, dB for volume, L/C/R for pan.
+    std::string automationValueText(TrackId track_id, const AutomationClip& clip,
+                                    float value) const;
     Rml::ElementPtr buildAutomationRow(const Track& track);
     // One row per automation target, appended under the lane's clip area.
     void appendAutomationRows(Rml::Element* lane, const Track& track);
@@ -290,7 +301,37 @@ private:
     void deleteSelectedNotes();
     void copySelection();
     void pasteClipboard();
-    void saveProjectToChosen();
+    // Returns false if the save was cancelled or failed.
+    bool saveProjectToChosen();
+    void openProjectFromPicker();
+
+    // Unsaved-changes guard for quitting and opening another project.
+    enum class PendingAction { None, Quit, Open };
+    // Plugin edits made in a plugin's own window don't go through the undo
+    // stack, so they are tracked by the global touch counter instead.
+    bool isDirty() const {
+        return recoveredUnsaved_ || undo_.version() != savedVersion_ ||
+               pluginParamTouchCounter().load(std::memory_order_relaxed) != savedTouchSerial_;
+    }
+    void markSaved() {
+        recoveredUnsaved_ = false;
+        savedVersion_ = undo_.version();
+        savedTouchSerial_ = pluginParamTouchCounter().load(std::memory_order_relaxed);
+    }
+    void promptUnsaved(PendingAction action);
+    void resolveUnsaved(bool save, bool proceed);
+    void runPendingAction(PendingAction action);
+    void updateWindowTitle();
+
+    // Autosave / crash recovery. The recovery folder only exists while there
+    // is unsaved work, so finding one at startup means the last session ended
+    // without a clean exit.
+    static std::string recoveryDirectory();
+    void autosaveTick();
+    void clearRecovery();
+    void offerRecovery();
+    void resolveRecovery(bool restore);
+    bool loadProjectFrom(const std::string& directory);
     void showToast(const Rml::String& message);
     void applyGridDivision(const Rml::String& label);
     static double gridBeatsForLabel(const Rml::String& label);
@@ -482,6 +523,19 @@ private:
     bool exporting_ = false;
     // Directory last saved to / opened from; Ctrl+S reuses it without prompting.
     std::string projectPath_;
+    std::uint64_t savedVersion_ = 0;
+    std::uint64_t savedTouchSerial_ = 0;
+    bool recoveredUnsaved_ = false;
+    double lastAutosave_ = 0.0;
+    std::uint64_t autosavedVersion_ = 0;
+    std::uint64_t autosavedTouchSerial_ = 0;
+    std::string recoveredOriginalPath_;
+    Rml::Element* recoverDialog_ = nullptr;
+    PendingAction pendingAction_ = PendingAction::None;
+    bool allowClose_ = false;
+    std::string windowTitle_;
+    Rml::Element* unsavedDialog_ = nullptr;
+    Rml::Element* unsavedModal_ = nullptr;
 
     // Copy/paste buffers. MIDI notes are stored with startBeats relative to the
     // earliest copied note; clips likewise relative to the earliest clip start.
@@ -532,6 +586,7 @@ private:
     float lastAePlayheadLeft_ = -1.0f;
     Rml::Element* autoEditorScroll_ = nullptr;
     Rml::Element* autoEditorTitle_ = nullptr;
+    Rml::Element* autoEditorValue_ = nullptr;
     TrackId autoEditTrack_ = 0;
     AutomationClipId autoEditClip_ = 0;
     double autoEditPxPerBeat_ = 96.0;
@@ -602,6 +657,7 @@ private:
     ParamId faderParam_ = kInvalidParamId;
     TrackId faderTrack_ = 0;
     Rml::Element* faderFill_ = nullptr;
+    bool faderIsPan_ = false;
     float faderMin_ = 0.0f;
     float faderMax_ = 1.0f;
     float faderOldValue_ = 1.0f;

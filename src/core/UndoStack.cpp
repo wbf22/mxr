@@ -12,10 +12,13 @@ void UndoStack::perform(CommandPtr cmd) {
 
     cmd->apply(project_);
     undo_.push_back(std::move(cmd));
+    undoSerials_.push_back(nextSerial_++);
     redo_.clear();
+    redoSerials_.clear();
 
     while (undo_.size() > limit_) {
         undo_.pop_front();
+        undoSerials_.pop_front();
     }
 }
 
@@ -26,6 +29,8 @@ void UndoStack::undo() {
     undo_.pop_back();
     cmd->revert(project_);
     redo_.push_back(std::move(cmd));
+    redoSerials_.push_back(undoSerials_.back());
+    undoSerials_.pop_back();
 }
 
 void UndoStack::redo() {
@@ -35,11 +40,15 @@ void UndoStack::redo() {
     redo_.pop_back();
     cmd->apply(project_);
     undo_.push_back(std::move(cmd));
+    undoSerials_.push_back(redoSerials_.back());
+    redoSerials_.pop_back();
 }
 
 void UndoStack::clear() {
     undo_.clear();
     redo_.clear();
+    undoSerials_.clear();
+    redoSerials_.clear();
 }
 
 std::string UndoStack::nextUndoName() const {

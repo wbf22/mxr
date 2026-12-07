@@ -13,6 +13,7 @@ namespace {
 void createTrackParams(ParameterStore& params, Track& track, float volume, bool withSolo) {
     track.volumeParam =
         params.create(track.name + " Volume", ParamType::Float, {0.0f, 2.0f}, volume);
+    track.panParam = params.create(track.name + " Pan", ParamType::Float, {-1.0f, 1.0f}, 0.0f);
     track.muteParam = params.create(track.name + " Mute", ParamType::Bool, {0.0f, 1.0f}, 0.0f);
     if (withSolo) {
         track.soloParam =
@@ -80,8 +81,12 @@ Track* Project::insertTrack(TrackId id, std::string name) {
 Track* Project::insertTrackAt(Track track, std::size_t index, float volume) {
     std::vector<std::pair<ParamId, ParamId>> remap;
     const ParamId oldVolume = track.volumeParam;
+    const ParamId oldPan = track.panParam;
+    const float pan = params_.find(oldPan) ? params_.value(oldPan) : 0.0f;
     createTrackParams(params_, track, volume, /*withSolo=*/true);
+    params_.setValue(track.panParam, pan);
     remap.emplace_back(oldVolume, track.volumeParam);
+    remap.emplace_back(oldPan, track.panParam);
 
     auto rebind = [&](PluginSlot& slot) {
         for (PluginParamBinding& binding : slot.paramBindings) {

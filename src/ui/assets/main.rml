@@ -80,6 +80,24 @@
 		</div>
 	</div>
 	<div id="export-modal" class="hidden"></div>
+	<div id="unsaved-modal" class="hidden"></div>
+	<div id="recover-dialog" class="hidden">
+		<div id="unsaved-title">Restore unsaved work?</div>
+		<div id="unsaved-text" class="muted">mxr didn't close properly last time. Your work from the last autosave can be restored.</div>
+		<div id="unsaved-actions">
+			<button data-event-click="recover_discard">Discard</button>
+			<button class="primary" data-event-click="recover_restore">Restore</button>
+		</div>
+	</div>
+	<div id="unsaved-dialog" class="hidden">
+		<div id="unsaved-title">Save changes to this project?</div>
+		<div id="unsaved-text" class="muted">Your changes will be lost if you don't save them.</div>
+		<div id="unsaved-actions">
+			<button data-event-click="unsaved_discard">Don't Save</button>
+			<button data-event-click="unsaved_cancel">Cancel</button>
+			<button class="primary" data-event-click="unsaved_save">Save</button>
+		</div>
+	</div>
 	<div id="export-dialog" class="hidden">
 		<div id="ex-header">
 			<span id="ex-title">Export Audio</span>
@@ -156,6 +174,7 @@
 	<div id="auto-editor" class="hidden">
 		<div id="ae-header">
 			<span id="ae-title">Automation</span>
+			<span id="ae-value"></span>
 			<span class="muted">Grid</span>
 			<select id="ae-grid-select" class="pr-grid-select" data-event-change="ae_grid_changed">
 				<option value="1/1">1/1</option>

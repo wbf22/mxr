@@ -35,14 +35,38 @@ namespace vst = Steinberg::Vst;
 namespace mxr {
 namespace {
 
+// A parameter change passed between the controller and the processor. Never
+// touches either side directly from the wrong thread.
+struct PendingParamChange {
+    vst::ParamID id = 0;
+    vst::ParamValue value = 0.0;
+};
+
+using GuiParamQueue = SpscQueue<PendingParamChange, 1024>;
+
+// Receives edits the user makes in the plugin's own window. The host is
+// responsible for forwarding them to the processor (queued to the audio
+// thread), and records the touch for "learn".
 class ComponentHandler : public st::U::Implements<st::U::Directly<vst::IComponentHandler>> {
 public:
-    st::tresult PLUGIN_API beginEdit(vst::ParamID) SMTG_OVERRIDE { return st::kResultOk; }
-    st::tresult PLUGIN_API performEdit(vst::ParamID, vst::ParamValue) SMTG_OVERRIDE {
+    ComponentHandler(GuiParamQueue* toProcessor, ParamTouch* touch)
+        : toProcessor_(toProcessor), touch_(touch) {}
+
+    st::tresult PLUGIN_API beginEdit(vst::ParamID id) SMTG_OVERRIDE {
+        touch_->record(id);
+        return st::kResultOk;
+    }
+    st::tresult PLUGIN_API performEdit(vst::ParamID id, vst::ParamValue value) SMTG_OVERRIDE {
+        touch_->record(id);
+        toProcessor_->push({id, value});
         return st::kResultOk;
     }
     st::tresult PLUGIN_API endEdit(vst::ParamID) SMTG_OVERRIDE { return st::kResultOk; }
     st::tresult PLUGIN_API restartComponent(st::int32) SMTG_OVERRIDE { return st::kResultOk; }
+
+private:
+    GuiParamQueue* toProcessor_;
+    ParamTouch* touch_;
 };
 
 // A minimal in-memory IBStream used for getting/setting plugin state.
@@ -130,13 +154,6 @@ std::string utf16ToUtf8(const vst::TChar* text, std::size_t maxLength) {
     }
     return out;
 }
-
-// A processor -> edit-controller parameter update. Produced on the audio thread
-// and applied on the control thread so we never call the controller from RT.
-struct PendingParamChange {
-    vst::ParamID id = 0;
-    vst::ParamValue value = 0.0;
-};
 
 class Vst3Instance : public AudioNode {
 public:
@@ -230,7 +247,7 @@ public:
             controllerCP_->connect(componentPoint.get());
         }
 
-        handler_ = st::owned(new ComponentHandler());
+        handler_ = st::owned(new ComponentHandler(&guiParamChanges_, &touch_));
         controller_->setComponentHandler(handler_.get());
 
         processor_ = st::U::cast<vst::IAudioProcessor>(component_);
@@ -416,20 +433,43 @@ public:
     }
 
     void setParameter(std::uint32_t id, double normalized) override {
+        if (addInputParam(id, normalized)) {
+            // Keep the editor's knobs in step with the automation.
+            pendingControllerParams_.push({id, normalized});
+        }
+    }
+
+    bool parameterText(std::uint32_t id, double normalized, std::string& out) const override {
+        if (!controller_) return false;
+        vst::String128 text{};
+        if (controller_->getParamStringByValue(id, normalized, text) != st::kResultOk) {
+            return false;
+        }
+        out = utf16ToUtf8(text, 128);
+        return !out.empty();
+    }
+
+    bool lastTouchedParameter(std::uint32_t& id, std::uint64_t& serial) const override {
+        serial = touch_.serial.load(std::memory_order_acquire);
+        id = touch_.id.load(std::memory_order_relaxed);
+        return serial != 0;
+    }
+
+    // Audio thread. Returns false when the preallocated queues are exhausted.
+    bool addInputParam(std::uint32_t id, double normalized) {
         bool known = false;
         const st::int32 used = inputParams_.getParameterCount();
         for (st::int32 i = 0; i < used && !known; ++i) {
             vst::IParamValueQueue* queue = inputParams_.getParameterData(i);
             known = queue && queue->getParameterId() == id;
         }
-        if (!known && used >= kMaxParamQueues) return;
+        if (!known && used >= kMaxParamQueues) return false;
         st::int32 queueIndex = 0;
         vst::IParamValueQueue* queue = inputParams_.addParameterData(id, queueIndex);
-        if (!queue) return;
+        if (!queue) return false;
         st::int32 pointIndex = 0;
         queue->addPoint(0, normalized, pointIndex);
-        // Keep the editor's knobs in step with the automation.
-        pendingControllerParams_.push({id, normalized});
+        return true;
     }
 
     bool getState(std::vector<std::uint8_t>& out) const override {
@@ -517,6 +557,11 @@ public:
             }
         }
 
+        PendingParamChange guiChanges[64];
+        for (int n; (n = guiParamChanges_.pop(guiChanges, 64)) > 0;) {
+            for (int i = 0; i < n; ++i) addInputParam(guiChanges[i].id, guiChanges[i].value);
+        }
+
         processData_.numSamples = numFrames;
         processData_.symbolicSampleSize = vst::kSample32;
         processData_.processMode = vst::kRealtime;
@@ -532,9 +577,21 @@ public:
         pc.projectTimeSamples = static_cast<vst::TSamples>(ctx.samplePosition);
         pc.continousTimeSamples = static_cast<vst::TSamples>(ctx.samplePosition);
         pc.tempo = ctx.tempo;
-        pc.timeSigNumerator = 4;
-        pc.timeSigDenominator = 4;
-        pc.state = ctx.playing ? vst::ProcessContext::kPlaying : 0;
+        pc.timeSigNumerator = ctx.timeSigNumerator;
+        pc.timeSigDenominator = ctx.timeSigDenominator;
+        pc.projectTimeMusic = ctx.positionBeats;
+        pc.barPositionMusic = ctx.barStartBeats;
+        // Plugins must ignore any field whose valid flag is clear, so without
+        // these a tempo-synced plugin sees no tempo or song position at all.
+        pc.state = vst::ProcessContext::kTempoValid | vst::ProcessContext::kTimeSigValid |
+                   vst::ProcessContext::kProjectTimeMusicValid |
+                   vst::ProcessContext::kBarPositionValid | vst::ProcessContext::kContTimeValid;
+        if (ctx.playing) pc.state |= vst::ProcessContext::kPlaying;
+        if (ctx.looping) {
+            pc.state |= vst::ProcessContext::kCycleActive | vst::ProcessContext::kCycleValid;
+            pc.cycleStartMusic = ctx.loopStartBeats;
+            pc.cycleEndMusic = ctx.loopEndBeats;
+        }
 
         processor_->process(processData_);
 
@@ -616,6 +673,9 @@ private:
     vst::EventList outputEvents_;
     // Audio thread -> control thread. Bounded; drops (stale) on overflow.
     SpscQueue<PendingParamChange, 2048> pendingControllerParams_;
+    // Control thread (plugin editor) -> audio thread.
+    GuiParamQueue guiParamChanges_;
+    ParamTouch touch_;
 };
 
 } // namespace

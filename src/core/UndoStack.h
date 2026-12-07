@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <deque>
 #include <string>
 
@@ -29,10 +30,20 @@ public:
     std::size_t undoDepth() const { return undo_.size(); }
     std::size_t redoDepth() const { return redo_.size(); }
 
+    // Identifies the project state the stack is at: each performed command gets
+    // a unique serial, and the version is the serial of the newest applied one
+    // (0 when none). Undoing back to a saved state restores its version, so
+    // comparing against the version at save time tells whether there are
+    // unsaved edits.
+    std::uint64_t version() const { return undoSerials_.empty() ? 0 : undoSerials_.back(); }
+
 private:
     Project& project_;
     std::deque<CommandPtr> undo_;
     std::deque<CommandPtr> redo_;
+    std::deque<std::uint64_t> undoSerials_;
+    std::deque<std::uint64_t> redoSerials_;
+    std::uint64_t nextSerial_ = 1;
     std::size_t limit_;
 };
 

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -14,6 +15,14 @@ struct ProcessContext {
     double tempo = 120.0;
     double samplePosition = 0.0;
     bool playing = false;
+    // Musical position for tempo-synced plugins, all in quarter-note beats.
+    int timeSigNumerator = 4;
+    int timeSigDenominator = 4;
+    double barStartBeats = 0.0;
+    int barNumber = 0;  // zero-based, counted across signature changes
+    bool looping = false;
+    double loopStartBeats = 0.0;
+    double loopEndBeats = 0.0;
 };
 
 struct MidiEvent {
@@ -36,6 +45,27 @@ struct PluginParamInfo {
     std::uint32_t id = 0;
     std::string name;
     double defaultValue = 0.0;  // normalized 0..1
+};
+
+// Bumped whenever the user edits a parameter in a plugin's own window. The host
+// uses it to find the most recently touched parameter ("learn") and to notice
+// plugin edits made since the last save.
+inline std::atomic<std::uint64_t>& pluginParamTouchCounter() {
+    static std::atomic<std::uint64_t> counter{0};
+    return counter;
+}
+
+// The last parameter the user touched on one plugin. Written from whatever
+// thread the plugin reports the edit on; read on the control thread.
+struct ParamTouch {
+    std::atomic<std::uint32_t> id{0};
+    std::atomic<std::uint64_t> serial{0};
+
+    void record(std::uint32_t paramId) {
+        id.store(paramId, std::memory_order_relaxed);
+        serial.store(pluginParamTouchCounter().fetch_add(1, std::memory_order_relaxed) + 1,
+                     std::memory_order_release);
+    }
 };
 
 class AudioNode {
@@ -69,6 +99,17 @@ public:
     // Audio thread: queues a value that takes effect on the next process()
     // call. Must not allocate or lock.
     virtual void setParameter(std::uint32_t /*id*/, double /*normalized*/) {}
+    // The plugin's own display text for a normalized value ("2.4 kHz").
+    // Control thread only.
+    virtual bool parameterText(std::uint32_t /*id*/, double /*normalized*/,
+                               std::string& /*out*/) const {
+        return false;
+    }
+    // The parameter most recently edited in the plugin's own window; `serial`
+    // orders touches across plugins (0 = never touched).
+    virtual bool lastTouchedParameter(std::uint32_t& /*id*/, std::uint64_t& /*serial*/) const {
+        return false;
+    }
 
     // Serialized plugin state (opaque bytes). Control thread only.
     virtual bool getState(std::vector<std::uint8_t>& /*out*/) const { return false; }
