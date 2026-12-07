@@ -152,6 +152,9 @@ uses it under GPLv3.
   compile errors and you want to catch them cheaply; otherwise leave
   verification to the user. Prefer reasoning about correctness over running
   commands, to save tokens.
+- **Do not run git commands that change state** (commit, branch, stash,
+  checkout, push, etc.), and don't offer to. The user handles all git
+  operations. Read-only commands like `git diff` and `git status` are fine.
 
 ## Milestones
 

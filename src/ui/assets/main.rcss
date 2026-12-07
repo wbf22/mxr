@@ -712,6 +712,46 @@ button.primary:hover {
 	height: 130dp;
 }
 
+#keyboard.capturing {
+	border-color: #5773e0;
+	background: #1d2236;
+}
+
+#keyboard-status {
+	font-size: 11dp;
+	color: #9aa0b5;
+	margin-bottom: 6dp;
+}
+
+#keyboard.capturing #keyboard-status {
+	color: #8ab4ff;
+}
+
+.key-label {
+	position: absolute;
+	left: 0;
+	bottom: 6dp;
+	width: 100%;
+	text-align: center;
+	font-size: 10dp;
+	line-height: 12dp;
+	color: #8a90a8;
+	pointer-events: none;
+}
+
+.key.black .key-label {
+	bottom: 4dp;
+	color: #7d84a0;
+}
+
+#keyboard.capturing .key-label {
+	color: #3a5bd0;
+}
+
+#keyboard.capturing .key.black .key-label {
+	color: #8ab4ff;
+}
+
 #mix-window {
 	position: absolute;
 	left: 50%;

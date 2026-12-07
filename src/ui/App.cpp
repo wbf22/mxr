@@ -22,6 +22,8 @@
 
 #include <GLFW/glfw3.h>
 
+#include <iterator>
+
 #include "RmlUi_Backend.h"
 #include "core/commands/AddClipCommand.h"
 #include "core/commands/AddMidiNoteCommand.h"
@@ -141,6 +143,57 @@ void openExternalUrl(const std::string& url) {
     (void)result;
 }
 
+struct QwertyKey {
+    int glfwKey;
+    int pitch;
+    const char* label;
+};
+
+// Two piano rows: Z../ from C3 with sharps on the home row, and Q..] from
+// middle C with sharps on the number row. Keys that fall between E/F and B/C
+// (A, F, K, ', 1, 4, 8, -) have no black key and stay unmapped.
+constexpr QwertyKey kQwertyKeys[] = {
+    {GLFW_KEY_Z, 48, "Z"},          {GLFW_KEY_S, 49, "S"},         {GLFW_KEY_X, 50, "X"},
+    {GLFW_KEY_D, 51, "D"},          {GLFW_KEY_C, 52, "C"},         {GLFW_KEY_V, 53, "V"},
+    {GLFW_KEY_G, 54, "G"},          {GLFW_KEY_B, 55, "B"},         {GLFW_KEY_H, 56, "H"},
+    {GLFW_KEY_N, 57, "N"},          {GLFW_KEY_J, 58, "J"},         {GLFW_KEY_M, 59, "M"},
+    {GLFW_KEY_COMMA, 60, ","},      {GLFW_KEY_L, 61, "L"},         {GLFW_KEY_PERIOD, 62, "."},
+    {GLFW_KEY_SEMICOLON, 63, ";"},  {GLFW_KEY_SLASH, 64, "/"},
+    {GLFW_KEY_Q, 60, "Q"},          {GLFW_KEY_2, 61, "2"},         {GLFW_KEY_W, 62, "W"},
+    {GLFW_KEY_3, 63, "3"},          {GLFW_KEY_E, 64, "E"},         {GLFW_KEY_R, 65, "R"},
+    {GLFW_KEY_5, 66, "5"},          {GLFW_KEY_T, 67, "T"},         {GLFW_KEY_6, 68, "6"},
+    {GLFW_KEY_Y, 69, "Y"},          {GLFW_KEY_7, 70, "7"},         {GLFW_KEY_U, 71, "U"},
+    {GLFW_KEY_I, 72, "I"},          {GLFW_KEY_9, 73, "9"},         {GLFW_KEY_O, 74, "O"},
+    {GLFW_KEY_0, 75, "0"},          {GLFW_KEY_P, 76, "P"},         {GLFW_KEY_LEFT_BRACKET, 77, "["},
+    {GLFW_KEY_EQUAL, 78, "="},      {GLFW_KEY_RIGHT_BRACKET, 79, "]"},
+};
+
+constexpr int kKeyboardLowNote = 24;   // C1
+constexpr int kKeyboardHighNote = 108; // C8
+// Octave shifts that keep every mapped key (48..79 unshifted) on the keyboard.
+constexpr int kQwertyMinOctave = -2;
+constexpr int kQwertyMaxOctave = 2;
+
+int qwertyPitch(int glfw_key, int octave) {
+    for (const QwertyKey& entry : kQwertyKeys) {
+        if (entry.glfwKey == glfw_key) return entry.pitch + 12 * octave;
+    }
+    return -1;
+}
+
+// Upper-row label first so overlapping keys read top-down like the keyboard.
+std::string qwertyLabel(int pitch, int octave) {
+    std::string label;
+    for (auto it = std::rbegin(kQwertyKeys); it != std::rend(kQwertyKeys); ++it) {
+        if (it->pitch + 12 * octave != pitch) continue;
+        if (!label.empty()) label += "<br/>";
+        label += it->label;
+    }
+    return label;
+}
+
+GLFWkeyfun g_backendKeyCallback = nullptr;
+
 Rml::String formatTime(double seconds) {
     if (seconds < 0.0) seconds = 0.0;
     const int total = static_cast<int>(seconds);
@@ -236,6 +289,7 @@ bool App::init() {
         float contentScale = 1.0f;
         glfwGetWindowContentScale(window, &contentScale, nullptr);
         if (contentScale > 0.0f) uiScale_ = contentScale;
+        g_backendKeyCallback = glfwSetKeyCallback(window, &App::glfwKeyCallback);
 
         // Open filling the monitor's work area. The backend applies the real
         // framebuffer size to the context on the first frame, so this takes
@@ -472,6 +526,7 @@ bool App::init() {
     swList_ = document_->GetElementById("sw-list");
     keyboardWindow_ = document_->GetElementById("keyboard");
     keyboardKeys_ = document_->GetElementById("keyboard-keys");
+    keyboardStatus_ = document_->GetElementById("keyboard-status");
     mixWindow_ = document_->GetElementById("mix-window");
     mixList_ = document_->GetElementById("mix-list");
     routeWindow_ = document_->GetElementById("route-window");
@@ -523,6 +578,8 @@ bool App::init() {
     event_root->AddEventListener("mouseup", this);
     event_root->AddEventListener("keydown", this);
     event_root->AddEventListener("keyup", this);
+    // Capture phase so every click is seen, even ones a target handler stops.
+    event_root->AddEventListener("mousedown", this, true);
 
     buildRulerTicks();
     rebuildTimeline();
@@ -550,7 +607,7 @@ void App::shutdown() {
     prPlayhead_ = nullptr;
     autoEditorGrid_ = autoEditorRuler_ = autoEditorRulerContent_ = autoEditorPlayhead_ = nullptr;
     slotWindow_ = swTitle_ = swChain_ = swList_ = nullptr;
-    keyboardWindow_ = keyboardKeys_ = nullptr;
+    keyboardWindow_ = keyboardKeys_ = keyboardStatus_ = nullptr;
     mixWindow_ = mixList_ = nullptr;
     routeWindow_ = routeList_ = nullptr;
     exportDialog_ = nullptr;
@@ -574,6 +631,11 @@ void App::shutdown() {
 }
 
 App* App::instance_ = nullptr;
+
+void App::glfwKeyCallback(GLFWwindow* window, int key, int scancode, int action, int mods) {
+    if (instance_ && !instance_->exporting_ && instance_->handleQwertyKey(key, action, mods)) return;
+    if (g_backendKeyCallback) g_backendKeyCallback(window, key, scancode, action, mods);
+}
 
 bool App::keyDownCallback(Rml::Context* /*context*/, Rml::Input::KeyIdentifier key,
                           int key_modifier, float /*dp_ratio*/, bool priority) {
@@ -4061,6 +4123,7 @@ void App::keyboardNoteOff(int pitch) {
 void App::releaseKeyboardNotes() {
     keyboardDragging_ = false;
     keyboardDragPitch_ = -1;
+    qwertyHeld_.clear();
     std::vector<int> pitches(activeKeyboardPitches_.begin(), activeKeyboardPitches_.end());
     for (int pitch : pitches) {
         keyboardNoteOff(pitch);
@@ -4076,23 +4139,122 @@ void App::dragKeyboardTo(Rml::Element* target) {
         }
     }
     if (pitch == keyboardDragPitch_) return;
-    if (keyboardDragPitch_ >= 0) keyboardNoteOff(keyboardDragPitch_);
+    if (keyboardDragPitch_ >= 0 && !qwertyHolds(keyboardDragPitch_)) {
+        keyboardNoteOff(keyboardDragPitch_);
+    }
     keyboardDragPitch_ = pitch;
     if (pitch >= 0) keyboardNoteOn(pitch);
+}
+
+void App::releaseKeyboardDrag() {
+    keyboardDragging_ = false;
+    if (keyboardDragPitch_ >= 0 && !qwertyHolds(keyboardDragPitch_)) {
+        keyboardNoteOff(keyboardDragPitch_);
+    }
+    keyboardDragPitch_ = -1;
+}
+
+bool App::qwertyHolds(int pitch) const {
+    for (const auto& entry : qwertyHeld_) {
+        if (entry.second == pitch) return true;
+    }
+    return false;
+}
+
+bool App::handleQwertyKey(int glfw_key, int action, int mods) {
+    if (action == GLFW_RELEASE) {
+        auto it = qwertyHeld_.find(glfw_key);
+        if (it == qwertyHeld_.end()) return false;
+        const int pitch = it->second;
+        qwertyHeld_.erase(it);
+        if (!qwertyHolds(pitch) && pitch != keyboardDragPitch_) keyboardNoteOff(pitch);
+        return true;
+    }
+    if (!qwertyCapture_) return false;
+    if (glfw_key == GLFW_KEY_ESCAPE) {
+        if (action == GLFW_PRESS) setQwertyCapture(false);
+        return true;
+    }
+    // Leave modifier shortcuts (save, undo, copy...) to the normal handlers.
+    if (mods & (GLFW_MOD_CONTROL | GLFW_MOD_SUPER | GLFW_MOD_ALT)) return false;
+    if (glfw_key == GLFW_KEY_TAB) {
+        if (action == GLFW_PRESS) shiftQwertyOctave((mods & GLFW_MOD_SHIFT) ? -1 : 1);
+        return true;
+    }
+    const int pitch = qwertyPitch(glfw_key, qwertyOctave_);
+    if (pitch < 0) return false;
+    if (action == GLFW_PRESS && !qwertyHeld_.count(glfw_key)) {
+        qwertyHeld_[glfw_key] = pitch;
+        keyboardNoteOn(pitch);
+    }
+    return true;  // swallow auto-repeat too
+}
+
+void App::setQwertyCapture(bool on) {
+    if (on == qwertyCapture_) return;
+    qwertyCapture_ = on;
+    if (!on) {
+        const std::map<int, int> held = std::move(qwertyHeld_);
+        qwertyHeld_.clear();
+        for (const auto& entry : held) {
+            if (!qwertyHolds(entry.second) && entry.second != keyboardDragPitch_) {
+                keyboardNoteOff(entry.second);
+            }
+        }
+    }
+    if (keyboardWindow_) keyboardWindow_->SetClass("capturing", on);
+    updateKeyboardStatus();
+}
+
+void App::shiftQwertyOctave(int delta) {
+    const int next = std::clamp(qwertyOctave_ + delta, kQwertyMinOctave, kQwertyMaxOctave);
+    if (next == qwertyOctave_) return;
+    qwertyOctave_ = next;
+    for (int pitch = kKeyboardLowNote; pitch <= kKeyboardHighNote; ++pitch) {
+        Rml::Element* key = document_->GetElementById("key:" + std::to_string(pitch));
+        if (!key) continue;
+        while (Rml::Element* child = key->GetFirstChild()) key->RemoveChild(child);
+        appendKeyLabel(key, pitch);
+    }
+    updateKeyboardStatus();
+}
+
+void App::updateKeyboardStatus() {
+    if (!keyboardStatus_) return;
+    if (!qwertyCapture_) {
+        keyboardStatus_->SetInnerRML("Click the keyboard to play it with your computer keys.");
+        return;
+    }
+    const std::string octave =
+        qwertyOctave_ == 0 ? "0" : (qwertyOctave_ > 0 ? "+" : "") + std::to_string(qwertyOctave_);
+    keyboardStatus_->SetInnerRML("Computer keys on, octave " + octave +
+                                 ". Tab / Shift+Tab to shift, Esc or click elsewhere to stop.");
 }
 
 void App::toggleKeyboard() {
     keyboardVisible_ = !keyboardVisible_;
     if (keyboardWindow_) keyboardWindow_->SetClass("hidden", !keyboardVisible_);
-    if (!keyboardVisible_) releaseKeyboardNotes();
+    if (!keyboardVisible_) {
+        setQwertyCapture(false);
+        releaseKeyboardNotes();
+    }
+}
+
+void App::appendKeyLabel(Rml::Element* key, int pitch) {
+    const std::string text = qwertyLabel(pitch, qwertyOctave_);
+    if (text.empty()) return;
+    Rml::ElementPtr label = document_->CreateElement("div");
+    label->SetClass("key-label", true);
+    label->SetInnerRML(text);
+    key->AppendChild(std::move(label));
 }
 
 void App::buildKeyboard() {
     if (!keyboardKeys_) return;
     keyboardKeys_->SetInnerRML("");
 
-    constexpr int lowNote = 36;  // C2
-    constexpr int highNote = 84; // C6
+    constexpr int lowNote = kKeyboardLowNote;
+    constexpr int highNote = kKeyboardHighNote;
     const double keyWidth = 24.0 * uiScale_;
 
     int whiteIndex = 0;
@@ -4105,6 +4267,7 @@ void App::buildKeyboard() {
         key->SetProperty("left", px(whiteIndex * keyWidth));
         key->SetProperty("width", px(keyWidth));
         key->AddEventListener("mousedown", this);
+        appendKeyLabel(key.get(), pitch);
         keyboardKeys_->AppendChild(std::move(key));
         ++whiteIndex;
     }
@@ -4123,11 +4286,13 @@ void App::buildKeyboard() {
         key->SetProperty("left", px(whiteIndex * keyWidth - keyWidth * 0.3));
         key->SetProperty("width", px(keyWidth * 0.6));
         key->AddEventListener("mousedown", this);
+        appendKeyLabel(key.get(), pitch);
         keyboardKeys_->AppendChild(std::move(key));
     }
 
     keyboardKeys_->SetProperty("width", px(whiteCount * keyWidth));
     // Centre the window: half the keys plus the window's 8dp padding and 1dp border.
+    updateKeyboardStatus();
     if (keyboardWindow_) {
         keyboardWindow_->SetProperty("margin-left",
                                      px(-(whiteCount * keyWidth / 2.0 + 9.0 * uiScale_)));
@@ -5230,6 +5395,18 @@ bool App::parseAutomationId(const Rml::String& element_id, TrackId& track_id,
 void App::ProcessEvent(Rml::Event& event) {
     const Rml::String& type = event.GetType();
 
+    if (type == "mousedown" && context_ && event.GetCurrentElement() == context_->GetRootElement()) {
+        bool onKeyboard = false;
+        for (Rml::Element* e = event.GetTargetElement(); e; e = e->GetParentNode()) {
+            if (e == keyboardWindow_) {
+                onKeyboard = true;
+                break;
+            }
+        }
+        setQwertyCapture(onKeyboard);
+        return;
+    }
+
     // The whole UI is frozen while a render is in flight: the audio device is
     // stopped and the engine is being driven by the export loop. The dialog's
     // own buttons are data-bound and guard themselves.
@@ -5741,7 +5918,7 @@ void App::ProcessEvent(Rml::Event& event) {
             }
         }
     } else if (type == "mouseup") {
-        releaseKeyboardNotes();
+        releaseKeyboardDrag();
         if (dragMode_ == DragMode::MidiMove || dragMode_ == DragMode::MidiResizeLeft ||
             dragMode_ == DragMode::MidiResizeRight) {
             endNoteDrag();

@@ -19,6 +19,8 @@
 #include "engine/MidiInput.h"
 #include "engine/PluginHost.h"
 
+struct GLFWwindow;
+
 namespace mxr {
 
 class Engine;
@@ -54,6 +56,9 @@ public:
 
     static bool keyDownCallback(Rml::Context* context, Rml::Input::KeyIdentifier key,
                                 int key_modifier, float dp_ratio, bool priority);
+    // Wraps the backend's GLFW key callback so the on-screen keyboard can read
+    // raw keys (the backend maps no punctuation keys to RmlUi identifiers).
+    static void glfwKeyCallback(GLFWwindow* window, int key, int scancode, int action, int mods);
 
 private:
     enum class DragMode {
@@ -185,10 +190,19 @@ private:
     Rml::Element* laneForTrack(TrackId track_id);
 
     void buildKeyboard();
+    void appendKeyLabel(Rml::Element* key, int pitch);
     void keyboardNoteOn(int pitch);
     void keyboardNoteOff(int pitch);
     void releaseKeyboardNotes();
     void dragKeyboardTo(Rml::Element* target);
+    void releaseKeyboardDrag();
+    // Returns true when the key was consumed as a note (or Esc) and must not
+    // reach RmlUi.
+    bool handleQwertyKey(int glfw_key, int action, int mods);
+    void setQwertyCapture(bool on);
+    void shiftQwertyOctave(int delta);
+    void updateKeyboardStatus();
+    bool qwertyHolds(int pitch) const;
     void toggleKeyboard();
     void buildMixWindow();
     void toggleMix();
@@ -481,6 +495,13 @@ private:
     // keys then moves the held note to whichever key is under the pointer.
     bool keyboardDragging_ = false;
     int keyboardDragPitch_ = -1;  // pitch held by the drag, -1 when off the keys
+    // Computer-key playing is opt-in: a click on the keyboard window turns it
+    // on, and a click elsewhere or Esc turns it off, since the mapped keys
+    // clash with shortcuts.
+    bool qwertyCapture_ = false;
+    std::map<int, int> qwertyHeld_;  // GLFW key -> pitch it is holding
+    int qwertyOctave_ = 0;  // Tab / Shift+Tab shift the computer keys by octaves
+    Rml::Element* keyboardStatus_ = nullptr;
 
     Rml::Element* mixWindow_ = nullptr;
     Rml::Element* mixList_ = nullptr;

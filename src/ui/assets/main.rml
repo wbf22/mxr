@@ -124,6 +124,7 @@
 		</div>
 	</div>
 	<div id="keyboard" class="hidden">
+		<div id="keyboard-status"></div>
 		<div id="keyboard-keys"></div>
 	</div>
 	<div id="mix-window" class="hidden">
