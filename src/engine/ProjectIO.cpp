@@ -281,6 +281,37 @@ void loadTrackPlugins(const fs::path& dir, TrackId trackId, Project& project,
     }
 }
 
+void loadAutomation(const fs::path& dir, TrackId trackId, Project& project) {
+    std::map<std::string, std::vector<AutomationPoint>> lanePoints;
+    for (const auto& row : readCsv(dir / "automation_points.csv")) {
+        if (row.size() < 3) continue;
+        AutomationPoint point;
+        point.beat = toDouble(row, 1, 0.0);
+        point.value = static_cast<float>(toDouble(row, 2, 0.0));
+        lanePoints[row[0]].push_back(point);
+    }
+
+    for (const auto& row : readCsv(dir / "automation.csv")) {
+        if (row.size() < 6) continue;
+        const Track* track = project.findTrack(trackId);
+        AutomationClip lane;
+        lane.id = project.allocId();
+        lane.target = row[1] == "pitch" ? AutomationTarget::PitchBend : AutomationTarget::Param;
+        lane.channel = toInt(row, 2, 0);
+        lane.startBeats = toDouble(row, 4, 0.0);
+        lane.lengthBeats = toDouble(row, 5, 1.0);
+        if (lane.target == AutomationTarget::Param) {
+            lane.param = track ? track->volumeParam : kInvalidParamId;
+            lane.name = "Volume";
+        } else {
+            lane.name = "Pitch Bend";
+        }
+        auto it = lanePoints.find(row[0]);
+        if (it != lanePoints.end()) lane.points = std::move(it->second);
+        project.addAutomationClip(trackId, lane);
+    }
+}
+
 } // namespace
 
 bool saveProject(const Project& project, const Engine& engine, const std::string& directory,
@@ -361,6 +392,7 @@ bool saveProject(const Project& project, const Engine& engine, const std::string
         fs::create_directories(masterDir, ec);
         writeTrackCsv(masterDir, project.master(), project);
         writeTrackPlugins(masterDir, project.master(), engine);
+        writeAutomation(masterDir, project.master());
     }
 
     return true;
@@ -478,35 +510,7 @@ bool loadProject(Project& project, Engine& engine, const std::string& directory,
             project.addClip(trackId, clip);
         }
 
-        std::map<std::string, std::vector<AutomationPoint>> lanePoints;
-        for (const auto& row : readCsv(trackDir / "automation_points.csv")) {
-            if (row.size() < 3) continue;
-            AutomationPoint point;
-            point.beat = toDouble(row, 1, 0.0);
-            point.value = static_cast<float>(toDouble(row, 2, 0.0));
-            lanePoints[row[0]].push_back(point);
-        }
-
-        for (const auto& row : readCsv(trackDir / "automation.csv")) {
-            if (row.size() < 6) continue;
-            const Track* track = project.findTrack(trackId);
-            AutomationClip lane;
-            lane.id = project.allocId();
-            lane.target =
-                row[1] == "pitch" ? AutomationTarget::PitchBend : AutomationTarget::Param;
-            lane.channel = toInt(row, 2, 0);
-            lane.startBeats = toDouble(row, 4, 0.0);
-            lane.lengthBeats = toDouble(row, 5, 1.0);
-            if (lane.target == AutomationTarget::Param) {
-                lane.param = track ? track->volumeParam : kInvalidParamId;
-                lane.name = "Volume";
-            } else {
-                lane.name = "Pitch Bend";
-            }
-            auto it = lanePoints.find(row[0]);
-            if (it != lanePoints.end()) lane.points = std::move(it->second);
-            project.addAutomationClip(trackId, lane);
-        }
+        loadAutomation(trackDir, trackId, project);
     }
 
     if (project.tracks().empty()) {
@@ -525,6 +529,7 @@ bool loadProject(Project& project, Engine& engine, const std::string& directory,
             }
         }
         loadTrackPlugins(masterDir, kMasterTrackId, project, pendingStates);
+        loadAutomation(masterDir, kMasterTrackId, project);
     }
 
     // Apply routing now that every track id is known. Indices out of range, or

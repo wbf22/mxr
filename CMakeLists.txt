@@ -280,6 +280,10 @@ if(MXR_BUILD_UI)
       MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION}"
       MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/packaging/Info.plist.in"
     )
+    # Keep `build/mxr` as the dev entry point on every platform.
+    add_custom_command(TARGET mxr POST_BUILD
+      COMMAND ${CMAKE_COMMAND} -E create_symlink
+              "$<TARGET_FILE:mxr>" "${CMAKE_CURRENT_BINARY_DIR}/mxr")
     install(TARGETS mxr BUNDLE DESTINATION . RUNTIME DESTINATION .)
     set(_mxr_asset_dir "mxr.app/Contents/Resources")
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/packaging/mxr.icns")

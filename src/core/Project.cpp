@@ -458,7 +458,6 @@ AutomationClip* Project::findAutomation(TrackId trackId, AutomationTarget target
 }
 
 bool Project::addAutomationClip(TrackId trackId, const AutomationClip& clip) {
-    if (trackId == kMasterTrackId) return false;
     Track* track = findTrack(trackId);
     if (!track) return false;
     AutomationClip copy = clip;

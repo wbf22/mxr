@@ -26,6 +26,7 @@ div {
 }
 
 #topbar > * {
+	flex-shrink: 0;
 	margin-right: 10dp;
 }
 
@@ -46,7 +47,11 @@ div {
 
 .ts-select {
 	text-align: left;
-	width: 60dp;
+	width: 64dp;
+}
+
+.ts-select selectvalue {
+	width: 30dp;
 }
 
 #topbar > .ts-select,
@@ -69,8 +74,9 @@ select {
 	background: #12141c;
 	border: 1dp #454b63;
 	color: #e8e8ee;
-	padding: 4dp 8dp;
+	padding: 5dp 8dp;
 	font-size: 14dp;
+	line-height: 18dp;
 }
 
 input:hover,
@@ -113,6 +119,7 @@ select selectarrow {
 	border-left: 5dp transparent;
 	border-right: 5dp transparent;
 	border-top: 6dp #a9adc0;
+	margin-top: 6dp;
 }
 
 select selectbox {
@@ -134,7 +141,7 @@ select selectbox option:hover {
 }
 
 input.tempo-input {
-	width: 76dp;
+	width: 84dp;
 }
 
 button {
@@ -143,6 +150,7 @@ button {
 	border: 1dp #454b63;
 	padding: 5dp 12dp;
 	font-size: 14dp;
+	line-height: 18dp;
 }
 
 button:hover {
@@ -159,17 +167,16 @@ button.primary:hover {
 	background: #4a6be0;
 }
 
-/* Topbar action buttons need a little more room for their labels. */
 #topbar > button {
-	padding: 7dp 16dp;
-	font-size: 15dp;
+	padding: 5dp 14dp;
+	font-size: 14dp;
 }
 
-/* Play/pause: roughly three-quarters the default primary button size. */
 #topbar > button.primary {
-	width: 60dp;
-	padding: 4dp 8dp;
-	font-size: 13dp;
+	width: 64dp;
+	padding: 5dp 8dp;
+	font-size: 14dp;
+	text-align: center;
 }
 
 #metronome-btn.active {
@@ -463,7 +470,8 @@ button.primary:hover {
 }
 
 .lane.master .lane-content {
-	height: 100%;
+	flex: 1 1 auto;
+	height: auto;
 }
 
 .lane.drop {

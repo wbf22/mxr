@@ -484,9 +484,11 @@ void Engine::applyMaster(const RenderPlan* plan, float* interleaved, int channel
         for (AudioNode* insert : plan->master->inserts) {
             if (insert) insert->process(ctx, bus, kScratchChannels, count);
         }
-        const float gain = plan->master->mute.load(std::memory_order_relaxed)
-                               ? 0.0f
-                               : plan->master->gain.load(std::memory_order_relaxed);
+        float gain = plan->master->gain.load(std::memory_order_relaxed);
+        if (!plan->master->gainAutomation.empty()) {
+            gain = evaluateAutomation(plan->master->gainAutomation, ctx.positionBeats, gain);
+        }
+        if (plan->master->mute.load(std::memory_order_relaxed)) gain = 0.0f;
         for (int i = 0; i < count; ++i) {
             interleaved[i * channels] += bus[0][i] * gain;
             if (channels > 1) {
@@ -1071,6 +1073,12 @@ void Engine::rebuildPlan(const Project& project) {
     for (const PluginSlot& slot : project.master().inserts) {
         if (AudioNode* node = ensureInstance(slot, false)) {
             masterRender->inserts.push_back(node);
+        }
+    }
+    for (const AutomationClip& lane : project.master().automation) {
+        if (lane.points.empty()) continue;
+        if (lane.target == AutomationTarget::Param && lane.param == project.master().volumeParam) {
+            masterRender->gainAutomation.push_back(lane);
         }
     }
     next->master = std::move(masterRender);

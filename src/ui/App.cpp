@@ -19,7 +19,6 @@
 #include "core/commands/MovePluginCommand.h"
 
 #include <RmlUi/Core.h>
-#include <RmlUi/Core/ElementUtilities.h>
 
 #include <GLFW/glfw3.h>
 
@@ -140,28 +139,6 @@ void openExternalUrl(const std::string& url) {
 #endif
     const int result = std::system(command.c_str());
     (void)result;
-}
-
-// Sizes a text control to just fit `sample` (the widest content it will hold),
-// plus a little padding. Returns false while the element's font is not resolved
-// yet, so the caller can retry on a later frame.
-bool fitToText(Rml::Element* element, const Rml::String& sample, int padding_px) {
-    if (!element) return false;
-    const int text_width = Rml::ElementUtilities::GetStringWidth(element, sample);
-    if (text_width <= 0) return false;
-    // These fields use border-box sizing, so the specified width covers the
-    // text plus the element's own padding and borders.
-    float frame = 0.0f;
-    const Rml::ComputedValues& computed = element->GetComputedValues();
-    if (computed.box_sizing() == Rml::Style::BoxSizing::BorderBox) {
-        if (computed.padding_left().type == Rml::Style::LengthPercentage::Length)
-            frame += computed.padding_left().value;
-        if (computed.padding_right().type == Rml::Style::LengthPercentage::Length)
-            frame += computed.padding_right().value;
-        frame += computed.border_left_width() + computed.border_right_width();
-    }
-    element->SetProperty("width", px(static_cast<double>(text_width + padding_px) + frame));
-    return true;
 }
 
 Rml::String formatTime(double seconds) {
@@ -713,15 +690,6 @@ void App::frame() {
 
     syncModel();
 
-    // Size the numeric controls to their widest content once the fonts are
-    // resolved (two-digit time signature, three-digit tempo).
-    if (!controlsSized_) {
-        const bool num = fitToText(tsNumSelect_, "16", 12);
-        const bool den = fitToText(tsDenSelect_, "16", 12);
-        const bool tempo = fitToText(tempoInput_, "999", 14);
-        controlsSized_ = num && den && tempo;
-    }
-
     if (project_.revision() != lastRevision_ && !isEditingTrackName()) {
         engine_.rebuildPlan(project_);
         buildRulerTicks();
@@ -1132,6 +1100,7 @@ void App::rebuildTimeline() {
             laneContent->SetProperty("width", px(timelineContentWidth_));
         }
         lane->AppendChild(std::move(laneContent));
+        appendAutomationRows(lane.get(), master);
         row->AppendChild(std::move(lane));
         rows_->AppendChild(std::move(row));
         // Deliberately not in laneElements_: those map 1:1 to project tracks for
@@ -1211,37 +1180,7 @@ void App::rebuildTimeline() {
         }
 
         lane->AppendChild(std::move(laneContent));
-        // One row per target; clips sharing a target (e.g. duplicates) share a
-        // row and sit side by side in time.
-        {
-            std::vector<std::vector<const AutomationClip*>> groups;
-            for (const AutomationClip& laneClip : track.automation) {
-                std::vector<const AutomationClip*>* found = nullptr;
-                for (std::vector<const AutomationClip*>& group : groups) {
-                    const AutomationClip& head = *group.front();
-                    if (head.target == laneClip.target && head.param == laneClip.param &&
-                        head.channel == laneClip.channel) {
-                        found = &group;
-                        break;
-                    }
-                }
-                if (found) {
-                    found->push_back(&laneClip);
-                } else {
-                    groups.push_back({&laneClip});
-                }
-            }
-            for (std::vector<const AutomationClip*>& group : groups) {
-                Rml::ElementPtr autoRow = buildAutomationRow(track);
-                autoRow->SetId("autorow:" + std::to_string(track.id) + ":" +
-                               (group.front()->target == AutomationTarget::PitchBend ? "pitch"
-                                                                                     : "param"));
-                for (const AutomationClip* laneClip : group) {
-                    appendAutomationStrip(autoRow.get(), track, *laneClip);
-                }
-                lane->AppendChild(std::move(autoRow));
-            }
-        }
+        appendAutomationRows(lane.get(), track);
         row->AppendChild(std::move(lane));
         rows_->AppendChild(std::move(row));
         laneElements_.push_back(laneRaw);
@@ -1549,7 +1488,8 @@ void App::refreshTimelineWidth() {
 
 void App::updateTimelineExtent() {
     double maxEnd = 0.0;
-    for (const Track& track : project_.tracks()) {
+    for (const Track* trackPtr : timelineTracks()) {
+        const Track& track = *trackPtr;
         for (const Clip& clip : track.clips) {
             maxEnd = std::max(maxEnd, clip.startBeats + clip.lengthBeats);
         }
@@ -1830,7 +1770,8 @@ void App::buildDragGroup(double draggedStart) {
     if (clipSelection.size() + selectedAutoClips_.size() <= 1) return;
 
     dragGroup_ = true;
-    for (const Track& track : project_.tracks()) {
+    for (const Track* trackPtr : timelineTracks()) {
+        const Track& track = *trackPtr;
         for (const Clip& c : track.clips) {
             if (clipSelection.count(c.id) == 0) continue;
             Rml::Element* el = document_->GetElementById(makeClipId(track.id, c.id));
@@ -2279,7 +2220,8 @@ void App::removeSelection() {
     const std::size_t count = clipIds.size() + autoIds.size();
     auto compound = std::make_unique<CompoundCommand>(count > 1 ? "Remove items" : "Remove item");
     bool any = false;
-    for (const Track& track : project_.tracks()) {
+    for (const Track* trackPtr : timelineTracks()) {
+        const Track& track = *trackPtr;
         for (const Clip& clip : track.clips) {
             if (clipIds.count(clip.id) == 0) continue;
             compound->add(std::make_unique<RemoveClipCommand>(track.id, clip.id, "Remove clip"));
@@ -3063,7 +3005,8 @@ std::set<AutomationClipId> App::currentAutomationSelection() const {
 
 void App::refreshClipSelection() {
     if (!document_) return;
-    for (const Track& track : project_.tracks()) {
+    for (const Track* trackPtr : timelineTracks()) {
+        const Track& track = *trackPtr;
         for (const Clip& clip : track.clips) {
             Rml::Element* element = document_->GetElementById(makeClipId(track.id, clip.id));
             if (element) element->SetClass("selected", isClipSelected(track.id, clip.id));
@@ -3131,7 +3074,8 @@ void App::updateTimelineSelect(float mouse_x, float mouse_y) {
         }
     }
     std::set<AutomationClipId> autoSelection = boxBaseAutoSelection_;
-    for (const Track& track : project_.tracks()) {
+    for (const Track* trackPtr : timelineTracks()) {
+        const Track& track = *trackPtr;
         for (const AutomationClip& clip : track.automation) {
             Rml::Element* element = document_->GetElementById(makeAutomationId(track.id, clip.id));
             if (!element) continue;
@@ -3206,7 +3150,8 @@ void App::duplicateSelection() {
             max_end = std::max(max_end, end);
         }
     };
-    for (const Track& track : project_.tracks()) {
+    for (const Track* trackPtr : timelineTracks()) {
+        const Track& track = *trackPtr;
         for (const Clip& clip : track.clips) {
             if (clipIds.count(clip.id) == 0) continue;
             foundClips.emplace_back(track.id, clip);
@@ -4114,10 +4059,26 @@ void App::keyboardNoteOff(int pitch) {
 }
 
 void App::releaseKeyboardNotes() {
+    keyboardDragging_ = false;
+    keyboardDragPitch_ = -1;
     std::vector<int> pitches(activeKeyboardPitches_.begin(), activeKeyboardPitches_.end());
     for (int pitch : pitches) {
         keyboardNoteOff(pitch);
     }
+}
+
+void App::dragKeyboardTo(Rml::Element* target) {
+    int pitch = -1;
+    if (target && target->GetId().rfind("key:", 0) == 0) {
+        try {
+            pitch = std::stoi(target->GetId().substr(4));
+        } catch (...) {
+        }
+    }
+    if (pitch == keyboardDragPitch_) return;
+    if (keyboardDragPitch_ >= 0) keyboardNoteOff(keyboardDragPitch_);
+    keyboardDragPitch_ = pitch;
+    if (pitch >= 0) keyboardNoteOn(pitch);
 }
 
 void App::toggleKeyboard() {
@@ -4130,9 +4091,9 @@ void App::buildKeyboard() {
     if (!keyboardKeys_) return;
     keyboardKeys_->SetInnerRML("");
 
-    constexpr int lowNote = 48;  // C3
-    constexpr int highNote = 72; // C5
-    const double keyWidth = 28.0 * uiScale_;
+    constexpr int lowNote = 36;  // C2
+    constexpr int highNote = 84; // C6
+    const double keyWidth = 24.0 * uiScale_;
 
     int whiteIndex = 0;
     for (int pitch = lowNote; pitch <= highNote; ++pitch) {
@@ -4166,6 +4127,11 @@ void App::buildKeyboard() {
     }
 
     keyboardKeys_->SetProperty("width", px(whiteCount * keyWidth));
+    // Centre the window: half the keys plus the window's 8dp padding and 1dp border.
+    if (keyboardWindow_) {
+        keyboardWindow_->SetProperty("margin-left",
+                                     px(-(whiteCount * keyWidth / 2.0 + 9.0 * uiScale_)));
+    }
 }
 
 void App::toggleMix() {
@@ -4322,10 +4288,12 @@ void App::autoTargetRange(const AutomationClip& clip, float& min_value, float& m
 }
 
 void App::renderAutomationCurve(Rml::Element* container, const AutomationClip& clip,
-                                double pixels_per_beat, double height, float min_value,
-                                float max_value) {
-    if (pixels_per_beat <= 0.0 || height <= 0.0 || max_value <= min_value) return;
-    const double width = std::max(0.0, clip.lengthBeats * pixels_per_beat);
+                                double height, float min_value, float max_value) {
+    if (height <= 0.0 || max_value <= min_value) return;
+    // The timeline is linear in time, not beats, so map each x back through the
+    // tempo map; a tempo change inside the strip bends the beat spacing.
+    const double originX = beatToX(clip.startBeats);
+    const double width = std::max(0.0, beatToX(clip.startBeats + clip.lengthBeats) - originX);
     if (width <= 0.0) return;
     const float span = max_value - min_value;
 
@@ -4342,7 +4310,7 @@ void App::renderAutomationCurve(Rml::Element* container, const AutomationClip& c
     double prevX = 0.0;
     double prevY = yFor(evaluateAutomation(clip.points, clip.startBeats, min_value));
     for (double x = kStep; x <= width + 1e-6; x += kStep) {
-        const double beat = clip.startBeats + x / pixels_per_beat;
+        const double beat = xToBeat(originX + x);
         const double y = yFor(evaluateAutomation(clip.points, beat, min_value));
         const double dx = x - prevX;
         const double dy = y - prevY;
@@ -4370,6 +4338,45 @@ Rml::ElementPtr App::buildAutomationRow(const Track& track) {
     return row;
 }
 
+void App::appendAutomationRows(Rml::Element* lane, const Track& track) {
+    // Clips sharing a target (e.g. duplicates) share a row and sit side by side
+    // in time.
+    std::vector<std::vector<const AutomationClip*>> groups;
+    for (const AutomationClip& laneClip : track.automation) {
+        std::vector<const AutomationClip*>* found = nullptr;
+        for (std::vector<const AutomationClip*>& group : groups) {
+            const AutomationClip& head = *group.front();
+            if (head.target == laneClip.target && head.param == laneClip.param &&
+                head.channel == laneClip.channel) {
+                found = &group;
+                break;
+            }
+        }
+        if (found) {
+            found->push_back(&laneClip);
+        } else {
+            groups.push_back({&laneClip});
+        }
+    }
+    for (std::vector<const AutomationClip*>& group : groups) {
+        Rml::ElementPtr autoRow = buildAutomationRow(track);
+        autoRow->SetId("autorow:" + std::to_string(track.id) + ":" +
+                       (group.front()->target == AutomationTarget::PitchBend ? "pitch" : "param"));
+        for (const AutomationClip* laneClip : group) {
+            appendAutomationStrip(autoRow.get(), track, *laneClip);
+        }
+        lane->AppendChild(std::move(autoRow));
+    }
+}
+
+std::vector<const Track*> App::timelineTracks() const {
+    std::vector<const Track*> all;
+    all.reserve(project_.tracks().size() + 1);
+    all.push_back(&project_.master());
+    for (const Track& track : project_.tracks()) all.push_back(&track);
+    return all;
+}
+
 void App::appendAutomationStrip(Rml::Element* row, const Track& track, const AutomationClip& clip) {
     Rml::ElementPtr strip = document_->CreateElement("div");
     strip->SetClass("auto-clip", true);
@@ -4387,14 +4394,13 @@ void App::appendAutomationStrip(Rml::Element* row, const Track& track, const Aut
     float minv = 0.0f;
     float maxv = 1.0f;
     autoTargetRange(clip, minv, maxv);
-    const double ppb = beatToX(clip.startBeats + 1.0) - beatToX(clip.startBeats);
     Rml::ElementPtr curve = document_->CreateElement("div");
     curve->SetProperty("position", "absolute");
     curve->SetProperty("left", "0");
     curve->SetProperty("top", "0");
     curve->SetProperty("width", "100%");
     curve->SetProperty("height", "100%");
-    renderAutomationCurve(curve.get(), clip, ppb, 40.0, minv, maxv);
+    renderAutomationCurve(curve.get(), clip, 40.0, minv, maxv);
     stripRaw->AppendChild(std::move(curve));
 
     Rml::ElementPtr label = document_->CreateElement("span");
@@ -4420,7 +4426,7 @@ void App::appendAutomationStrip(Rml::Element* row, const Track& track, const Aut
 }
 
 void App::openAutomationPicker(TrackId track_id) {
-    if (!project_.findTrack(track_id) || track_id == kMasterTrackId) return;
+    if (!project_.findTrack(track_id)) return;
     autoPickerTrack_ = track_id;
     autoVisible_ = true;
     buildAutomationPicker();
@@ -4456,6 +4462,7 @@ void App::buildAutomationPicker() {
         addItem(volume->name, "autoparam:" + std::to_string(track->volumeParam), exists);
     }
 
+    if (track->id == kMasterTrackId) return;  // no instrument to bend
     const bool pitchExists =
         project_.findAutomation(track->id, AutomationTarget::PitchBend, kInvalidParamId) != nullptr;
     addItem("Pitch Bend", "autopitch:" + std::to_string(track->id), pitchExists);
@@ -4464,6 +4471,7 @@ void App::buildAutomationPicker() {
 void App::addAutomationForTarget(TrackId track_id, AutomationTarget target) {
     const Track* track = project_.findTrack(track_id);
     if (!track) return;
+    if (track_id == kMasterTrackId && target == AutomationTarget::PitchBend) return;
 
     ParamId param = kInvalidParamId;
     std::string name;
@@ -5561,10 +5569,8 @@ void App::ProcessEvent(Rml::Event& event) {
             }
             event.StopPropagation();
         } else if (id.rfind("key:", 0) == 0) {
-            try {
-                keyboardNoteOn(std::stoi(id.substr(4)));
-            } catch (...) {
-            }
+            keyboardDragging_ = true;
+            dragKeyboardTo(element);
             event.StopPropagation();
         } else if (id.rfind("clipl:", 0) == 0) {
             beginClipResize(element, mouse_x, 1);
@@ -5687,7 +5693,10 @@ void App::ProcessEvent(Rml::Event& event) {
     } else if (type == "mousemove") {
         const float move_x = event.GetParameter<float>("mouse_x", 0.0f);
         const float move_y = event.GetParameter<float>("mouse_y", 0.0f);
-        if (dragMode_ == DragMode::MidiMove || dragMode_ == DragMode::MidiResizeLeft ||
+        if (keyboardDragging_) {
+            dragKeyboardTo(event.GetTargetElement());
+            event.StopPropagation();
+        } else if (dragMode_ == DragMode::MidiMove || dragMode_ == DragMode::MidiResizeLeft ||
             dragMode_ == DragMode::MidiResizeRight) {
             updateNoteDrag(move_x, move_y);
         } else if (dragMode_ == DragMode::SelectBox) {

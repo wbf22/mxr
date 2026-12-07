@@ -188,6 +188,7 @@ private:
     void keyboardNoteOn(int pitch);
     void keyboardNoteOff(int pitch);
     void releaseKeyboardNotes();
+    void dragKeyboardTo(Rml::Element* target);
     void toggleKeyboard();
     void buildMixWindow();
     void toggleMix();
@@ -221,10 +222,14 @@ private:
     void endAutomationMove();
     void selectAutomation(TrackId track_id, AutomationClipId clip_id, bool additive = false);
     void renderAutomationCurve(Rml::Element* container, const AutomationClip& clip,
-                               double pixels_per_beat, double height, float min_value,
-                               float max_value);
+                               double height, float min_value, float max_value);
     void autoTargetRange(const AutomationClip& clip, float& min_value, float& max_value) const;
     Rml::ElementPtr buildAutomationRow(const Track& track);
+    // One row per automation target, appended under the lane's clip area.
+    void appendAutomationRows(Rml::Element* lane, const Track& track);
+    // The master bus followed by every project track, for code that handles
+    // automation strips on any timeline row.
+    std::vector<const Track*> timelineTracks() const;
     void appendAutomationStrip(Rml::Element* row, const Track& track, const AutomationClip& clip);
 
     void openExportDialog();
@@ -443,7 +448,6 @@ private:
     Rml::ElementFormControlSelect* tsNumSelect_ = nullptr;
     Rml::ElementFormControlSelect* tsDenSelect_ = nullptr;
     Rml::ElementFormControl* tempoInput_ = nullptr;
-    bool controlsSized_ = false;
     Rml::ElementFormControlSelect* midiSelect_ = nullptr;
     std::vector<MidiDeviceInfo> midiDevices_;
     std::uint64_t midiDeviceScanFrame_ = 0;
@@ -473,6 +477,10 @@ private:
     Rml::Element* keyboardKeys_ = nullptr;
     bool keyboardVisible_ = false;
     std::set<int> activeKeyboardPitches_;
+    // True while the mouse button is held after pressing a key; dragging across
+    // keys then moves the held note to whichever key is under the pointer.
+    bool keyboardDragging_ = false;
+    int keyboardDragPitch_ = -1;  // pitch held by the drag, -1 when off the keys
 
     Rml::Element* mixWindow_ = nullptr;
     Rml::Element* mixList_ = nullptr;

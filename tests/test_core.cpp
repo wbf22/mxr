@@ -985,3 +985,35 @@ TEST_CASE("automation clips add, edit and remove undoably") {
     CHECK(project.findAutomationClip(track, laneId) != nullptr);
     CHECK(project.findAutomationClip(track, laneId)->points.size() == 3);
 }
+
+TEST_CASE("master volume automation is added and removed undoably") {
+    Project project;
+    UndoStack undo(project);
+
+    AutomationClip lane;
+    lane.target = AutomationTarget::Param;
+    lane.param = project.master().volumeParam;
+    lane.name = "Master Volume";
+    lane.startBeats = 0.0;
+    lane.lengthBeats = 4.0;
+    lane.points = {{0.0, 1.0f}, {4.0, 0.0f}};
+
+    auto command = std::make_unique<AddAutomationClipCommand>(kMasterTrackId, lane);
+    AddAutomationClipCommand* raw = command.get();
+    undo.perform(std::move(command));
+    const AutomationClipId laneId = raw->automationId();
+
+    REQUIRE(project.master().automation.size() == 1);
+    CHECK(project.findAutomation(kMasterTrackId, AutomationTarget::Param,
+                                 project.master().volumeParam) != nullptr);
+    CHECK(evaluateAutomation(project.master().automation, 2.0, 1.0f) == doctest::Approx(0.5f));
+    for (const Track& track : project.tracks()) CHECK(track.automation.empty());
+
+    undo.undo();
+    CHECK(project.master().automation.empty());
+    undo.redo();
+    REQUIRE(project.findAutomationClip(kMasterTrackId, laneId) != nullptr);
+
+    undo.perform(std::make_unique<RemoveAutomationClipCommand>(kMasterTrackId, laneId));
+    CHECK(project.master().automation.empty());
+}
