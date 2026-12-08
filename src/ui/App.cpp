@@ -920,6 +920,23 @@ void App::frame() {
         toast_->SetClass("hidden", true);
     }
 
+    // A zoom resizes the editor grids, and SetScrollLeft clamps to the laid-out
+    // width, so the new offset can only be applied once layout has run.
+    if (prPendingScrollLeft_ >= 0.0) {
+        if (prScroll_) {
+            prScroll_->SetScrollLeft(static_cast<float>(prPendingScrollLeft_));
+            if (prRuler_) prRuler_->SetScrollLeft(prScroll_->GetScrollLeft());
+        }
+        prPendingScrollLeft_ = -1.0;
+    }
+    if (aePendingScrollLeft_ >= 0.0) {
+        if (autoEditorScroll_) {
+            autoEditorScroll_->SetScrollLeft(static_cast<float>(aePendingScrollLeft_));
+            if (autoEditorRuler_) autoEditorRuler_->SetScrollLeft(autoEditorScroll_->GetScrollLeft());
+        }
+        aePendingScrollLeft_ = -1.0;
+    }
+
     if (prCenterPending_ && prScroll_ && prGrid_) {
         prCenterPending_ = false;
         const float viewH = prScroll_->GetClientHeight();
@@ -1575,19 +1592,33 @@ void App::scrollTimelineBy(double delta) {
     }
 }
 
+namespace {
+
+// The cursor's offset within the visible viewport, which stays put during a zoom.
+double zoomAnchorInViewport(Rml::Element* viewport, double client_x) {
+    if (!viewport) return 0.0;
+    const double left = viewport->GetAbsoluteLeft() + viewport->GetClientLeft();
+    return std::clamp(client_x - left, 0.0, static_cast<double>(viewport->GetClientWidth()));
+}
+
+// Scroll offset that keeps the content under the anchor fixed. Horizontal
+// position is linear in the zoom scale for all three views, including the
+// timeline under tempo changes (it is linear in seconds).
+double scrollAfterZoom(double scroll, double anchor, double oldScale, double newScale) {
+    return std::max(0.0, (scroll + anchor) / oldScale * newScale - anchor);
+}
+
+}  // namespace
+
 void App::zoomTimeline(double factor, double anchor_client_x) {
     const double oldScale = pixelsPerSecond_;
     const double newScale =
         std::clamp(oldScale * factor, 8.0 * uiScale_, 2000.0 * uiScale_);
     if (std::fabs(newScale - oldScale) < 1e-9) return;
 
-    // Keep the time under the cursor fixed while the scale changes.
-    const double left = ruler_ ? ruler_->GetAbsoluteLeft() : 0.0;
-    const double anchorX = std::max(0.0, anchor_client_x - left);
-    const double anchorBeats = beatsAtTime(project_.tempoChanges(), anchorX / oldScale);
-
+    const double anchor = zoomAnchorInViewport(rulerClip_, anchor_client_x);
     pixelsPerSecond_ = newScale;
-    timelineScrollX_ = timeAt(project_.tempoChanges(), anchorBeats) * newScale - anchorX;
+    timelineScrollX_ = scrollAfterZoom(timelineScrollX_, anchor, oldScale, newScale);
 
     refreshTimelineWidth();
     rebuildTimeline();
@@ -1601,17 +1632,16 @@ void App::zoomPianoRoll(double factor, double anchor_client_x) {
         std::clamp(oldScale * factor, 20.0 * uiScale_, 2000.0 * uiScale_);
     if (std::fabs(newScale - oldScale) < 1e-9) return;
 
-    const double anchorX = std::max(0.0, anchor_client_x - prGrid_->GetAbsoluteLeft());
-    const double anchorBeat = anchorX / oldScale;
+    // Several wheel events can arrive before layout runs, so continue from any
+    // scroll that is still waiting to be applied.
+    const double scroll = prPendingScrollLeft_ >= 0.0 ? prPendingScrollLeft_
+                          : prScroll_                 ? prScroll_->GetScrollLeft()
+                                                      : 0.0;
+    const double anchor = zoomAnchorInViewport(prScroll_, anchor_client_x);
 
     prPixelsPerBeat_ = newScale;
     layoutPianoRoll();
-
-    if (prScroll_) {
-        const float target = static_cast<float>(anchorBeat * newScale - anchorX);
-        prScroll_->SetScrollLeft(target);
-        if (prRuler_) prRuler_->SetScrollLeft(target);
-    }
+    prPendingScrollLeft_ = scrollAfterZoom(scroll, anchor, oldScale, newScale);
 }
 
 void App::zoomAutomationEditor(double factor, double anchor_client_x) {
@@ -1621,18 +1651,14 @@ void App::zoomAutomationEditor(double factor, double anchor_client_x) {
         std::clamp(oldScale * factor, 20.0 * uiScale_, 2000.0 * uiScale_);
     if (std::fabs(newScale - oldScale) < 1e-9) return;
 
-    const double anchorX =
-        std::max(0.0, anchor_client_x - autoEditorGrid_->GetAbsoluteLeft());
-    const double anchorBeat = anchorX / oldScale;
+    const double scroll = aePendingScrollLeft_ >= 0.0 ? aePendingScrollLeft_
+                          : autoEditorScroll_         ? autoEditorScroll_->GetScrollLeft()
+                                                      : 0.0;
+    const double anchor = zoomAnchorInViewport(autoEditorScroll_, anchor_client_x);
 
     autoEditPxPerBeat_ = newScale;
     buildAutomationEditor();
-
-    if (autoEditorScroll_) {
-        const float target = static_cast<float>(anchorBeat * newScale - anchorX);
-        autoEditorScroll_->SetScrollLeft(target);
-        if (autoEditorRuler_) autoEditorRuler_->SetScrollLeft(target);
-    }
+    aePendingScrollLeft_ = scrollAfterZoom(scroll, anchor, oldScale, newScale);
 }
 
 void App::refreshTimelineWidth() {

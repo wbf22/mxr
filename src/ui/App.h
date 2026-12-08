@@ -442,6 +442,7 @@ private:
     double pixelsPerSecond_ = 80.0;
     double prRowHeight_ = 15.0;
     double prPixelsPerBeat_ = 120.0;
+    double prPendingScrollLeft_ = -1.0;  // Negative when no zoom scroll is waiting.
     double timelineBeats_ = 32.0;
     double timelineScrollX_ = 0.0;
     double timelineContentWidth_ = 0.0;
@@ -591,6 +592,7 @@ private:
     TrackId autoEditTrack_ = 0;
     AutomationClipId autoEditClip_ = 0;
     double autoEditPxPerBeat_ = 96.0;
+    double aePendingScrollLeft_ = -1.0;  // Negative when no zoom scroll is waiting.
     double autoEditGridBeats_ = 0.25;
 
     int autoDragPoint_ = -1;
