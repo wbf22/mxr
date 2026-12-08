@@ -27,6 +27,7 @@
 #include <iterator>
 
 #include "RmlUi_Backend.h"
+#include "ui/PinchGesture.h"
 #include "core/commands/AddClipCommand.h"
 #include "core/commands/AddMidiNoteCommand.h"
 #include "core/commands/AddPluginCommand.h"
@@ -313,6 +314,7 @@ bool App::init() {
         float contentScale = 1.0f;
         glfwGetWindowContentScale(window, &contentScale, nullptr);
         if (contentScale > 0.0f) uiScale_ = contentScale;
+        startPinchMonitor(window);
         g_backendKeyCallback = glfwSetKeyCallback(window, &App::glfwKeyCallback);
         glfwSetWindowCloseCallback(window, &App::glfwCloseCallback);
 
@@ -658,6 +660,7 @@ void App::shutdown() {
         rmlReady_ = false;
     }
     if (backendReady_) {
+        stopPinchMonitor();
         Backend::Shutdown();
         backendReady_ = false;
     }
@@ -898,6 +901,7 @@ void App::frame() {
         }
     }
 
+    applyPinchZoom();
     updateTimelineExtent();
 
     // Periodically rescan so hotplugged MIDI devices show up in the picker.
@@ -1677,6 +1681,40 @@ void App::zoomAutomationEditor(double factor, double anchor_client_x) {
     autoEditPxPerBeat_ = newScale;
     buildAutomationEditor();
     aePendingScrollLeft_ = scrollAfterZoom(scroll, anchor, oldScale, newScale);
+}
+
+void App::applyPinchZoom() {
+    const double factor = takePinchZoomFactor();
+    // A timeline zoom rebuilds the elements that an in-progress drag is holding.
+    if (factor == 1.0 || !context_ || dragMode_ != DragMode::None) return;
+
+    GLFWwindow* window = glfwGetCurrentContext();
+    if (!window) return;
+    int windowWidth = 0;
+    int framebufferWidth = 0;
+    glfwGetWindowSize(window, &windowWidth, nullptr);
+    glfwGetFramebufferSize(window, &framebufferWidth, nullptr);
+    if (windowWidth <= 0) return;
+    double cursorX = 0.0;
+    glfwGetCursorPos(window, &cursorX, nullptr);
+    // Same conversion the backend applies to mouse events.
+    const double mouseX = cursorX * framebufferWidth / windowWidth;
+
+    for (Rml::Element* element = context_->GetHoverElement(); element;
+         element = element->GetParentNode()) {
+        if (element == autoEditorScroll_ || element == autoEditorRuler_) {
+            zoomAutomationEditor(factor, mouseX);
+            return;
+        }
+        if (element == prScroll_ || element == prKeys_ || element == prRuler_) {
+            zoomPianoRoll(factor, mouseX);
+            return;
+        }
+        if (element == timeline_) {
+            zoomTimeline(factor, mouseX);
+            return;
+        }
+    }
 }
 
 void App::refreshTimelineWidth() {

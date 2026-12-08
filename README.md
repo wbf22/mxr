@@ -56,7 +56,7 @@ Here are some of the most useful tips that you'll want to know
 - **trim clips**: grab either end of a clip and click and drag to trim it
 - **record**: hit the `rec` button on a track, or `r` with a track selected
 - **open a plugin**: hit the open button on a plugin or insturment in the track header
-- **looping**: you can loop a section of a song by click and dragging on the measure bar at the top of the timeline. Double click the loop to remove it
+- **looping**: you can loop a section of a song by ctrl + click and dragging on the measure bar at the top of the timeline. Double click the loop to remove it. 'l' also disables or enables the loop.
 - **mute/solo**: mute or solo a track by hitting the `m` or `s` buttons on the track header
 - **pan**: drag the small slider next to a track's volume fader; double click it to centre
 - **shortcuts**: `space` play/pause, `home` or `enter` back to the start, `l` toggle the loop, `k` toggle the metronome

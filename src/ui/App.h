@@ -123,6 +123,7 @@ private:
     void zoomTimeline(double factor, double anchor_client_x);
     void zoomPianoRoll(double factor, double anchor_client_x);
     void zoomAutomationEditor(double factor, double anchor_client_x);
+    void applyPinchZoom();
     void refreshTimelineWidth();
     void updateTimelineExtent();
     void updateTimelineScrollbar();
