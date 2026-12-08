@@ -355,6 +355,35 @@ TimeSignature Project::timeSignatureAt(double beats) const {
     return result;
 }
 
+BarRange Project::barRangeAt(double beats, int barCount) const {
+    const auto barLength = [](const TimeSignature& ts) {
+        const double length =
+            static_cast<double>(ts.numerator) * 4.0 / static_cast<double>(ts.denominator);
+        return length > 0.0 ? length : 4.0;
+    };
+
+    const double position = std::max(0.0, beats);
+    const TimeSignature current = timeSignatureAt(position);
+    const double length = barLength(current);
+    const double bars = std::floor((position - current.positionBeats + 1e-6) / length);
+
+    BarRange range;
+    range.startBeats = current.positionBeats + bars * length;
+    range.endBeats = range.startBeats;
+    for (int i = 0; i < barCount; ++i) {
+        // Bars restart at each signature change, which cuts short a bar in progress.
+        double next = range.endBeats + barLength(timeSignatureAt(range.endBeats));
+        for (const TimeSignature& ts : timeSignatures_) {
+            if (ts.positionBeats > range.endBeats + 1e-6) {
+                next = std::min(next, ts.positionBeats);
+                break;
+            }
+        }
+        range.endBeats = next;
+    }
+    return range;
+}
+
 void Project::resetTimeSignatures(std::vector<TimeSignature> signatures) {
     for (TimeSignature& ts : signatures) {
         ts.numerator = std::clamp(ts.numerator, 1, 32);

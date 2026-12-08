@@ -68,6 +68,18 @@
 namespace mxr {
 namespace {
 
+constexpr int kDefaultLoopBars = 4;
+
+// Queries the live key state: the backend's cached modifier state goes stale
+// after a key release.
+bool ctrlOrCmdHeld() {
+    GLFWwindow* window = glfwGetCurrentContext();
+    return window && (glfwGetKey(window, GLFW_KEY_LEFT_CONTROL) == GLFW_PRESS ||
+                      glfwGetKey(window, GLFW_KEY_RIGHT_CONTROL) == GLFW_PRESS ||
+                      glfwGetKey(window, GLFW_KEY_LEFT_SUPER) == GLFW_PRESS ||
+                      glfwGetKey(window, GLFW_KEY_RIGHT_SUPER) == GLFW_PRESS);
+}
+
 double nowSeconds() {
     return std::chrono::duration<double>(
                std::chrono::steady_clock::now().time_since_epoch())
@@ -745,7 +757,13 @@ bool App::keyDownCallback(Rml::Context* /*context*/, Rml::Input::KeyIdentifier k
                 self->updateLoopRegion();
                 self->showToast(t.loopEnabled.load() ? "Loop on" : "Loop off");
             } else {
-                self->showToast("Drag on the ruler to set a loop first");
+                const BarRange bars =
+                    self->project_.barRangeAt(t.positionBeats.load(), kDefaultLoopBars);
+                t.loopStartBeats.store(bars.startBeats);
+                t.loopEndBeats.store(bars.endBeats);
+                t.loopEnabled.store(true);
+                self->updateLoopRegion();
+                self->showToast("Loop on");
             }
             claim();
         }
@@ -1692,6 +1710,8 @@ void App::updateTimelineExtent() {
     if (recording_) {
         maxEnd = std::max(maxEnd, project_.transport().positionBeats.load());
     }
+    // The default loop from the L key can run past the current end of the timeline.
+    maxEnd = std::max(maxEnd, project_.transport().loopEndBeats.load());
 
     const double needed = std::ceil(std::max(32.0, maxEnd + 8.0) / 4.0) * 4.0;
     if (std::fabs(needed - timelineBeats_) > 1e-6) {
@@ -5998,14 +6018,10 @@ void App::ProcessEvent(Rml::Event& event) {
         // The backend's cached modifier state goes stale after a key release,
         // so query the live key state instead.
         bool shift = false;
-        bool ctrl = false;
+        const bool ctrl = ctrlOrCmdHeld();
         if (GLFWwindow* window = glfwGetCurrentContext()) {
             shift = glfwGetKey(window, GLFW_KEY_LEFT_SHIFT) == GLFW_PRESS ||
                     glfwGetKey(window, GLFW_KEY_RIGHT_SHIFT) == GLFW_PRESS;
-            ctrl = glfwGetKey(window, GLFW_KEY_LEFT_CONTROL) == GLFW_PRESS ||
-                   glfwGetKey(window, GLFW_KEY_RIGHT_CONTROL) == GLFW_PRESS ||
-                   glfwGetKey(window, GLFW_KEY_LEFT_SUPER) == GLFW_PRESS ||
-                   glfwGetKey(window, GLFW_KEY_RIGHT_SUPER) == GLFW_PRESS;
         }
         const double zoomFactor = std::pow(1.15, static_cast<double>(delta));
         const double mouse_x = event.GetParameter<float>("mouse_x", 0.0f);
@@ -6292,7 +6308,11 @@ void App::ProcessEvent(Rml::Event& event) {
             // Don't stop propagation: RmlUi only emits a following dblclick if
             // the mousedown was not consumed (needed to clear the loop).
             const bool alt = event.GetParameter<int>("alt_key", 0) != 0;
-            beginLoopDrag(mouse_x, !alt);
+            if (ctrlOrCmdHeld()) {
+                beginLoopDrag(mouse_x, !alt);
+            } else {
+                beginSeek(mouse_x, !alt);
+            }
         } else if (id == "newtrack") {
             addTrack();
             event.StopPropagation();

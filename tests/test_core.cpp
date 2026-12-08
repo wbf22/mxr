@@ -859,6 +859,42 @@ TEST_CASE("resetTimeSignatures normalizes order and guarantees a beat-0 entry") 
     CHECK(project.timeSignatureAt(0.0).numerator == 4);
 }
 
+TEST_CASE("barRangeAt starts at the containing bar and spans whole bars") {
+    Project project;
+
+    BarRange range = project.barRangeAt(5.5, 4);
+    CHECK(range.startBeats == doctest::Approx(4.0));
+    CHECK(range.endBeats == doctest::Approx(20.0));
+
+    range = project.barRangeAt(8.0, 4);
+    CHECK(range.startBeats == doctest::Approx(8.0));
+    CHECK(range.endBeats == doctest::Approx(24.0));
+
+    range = project.barRangeAt(-1.0, 4);
+    CHECK(range.startBeats == doctest::Approx(0.0));
+    CHECK(range.endBeats == doctest::Approx(16.0));
+}
+
+TEST_CASE("barRangeAt follows time signature changes") {
+    Project project;
+    project.resetTimeSignatures({{0.0, 4, 4}, {8.0, 3, 4}});
+
+    BarRange range = project.barRangeAt(12.5, 4);
+    CHECK(range.startBeats == doctest::Approx(11.0));
+    CHECK(range.endBeats == doctest::Approx(23.0));
+
+    // The bars cross into the new signature.
+    range = project.barRangeAt(4.0, 4);
+    CHECK(range.startBeats == doctest::Approx(4.0));
+    CHECK(range.endBeats == doctest::Approx(17.0));
+
+    // A change partway through a bar ends that bar early.
+    project.resetTimeSignatures({{0.0, 4, 4}, {10.0, 3, 4}});
+    range = project.barRangeAt(9.0, 4);
+    CHECK(range.startBeats == doctest::Approx(8.0));
+    CHECK(range.endBeats == doctest::Approx(19.0));
+}
+
 TEST_CASE("tempo map defaults to 120 and integrates time") {
     Project project;
     REQUIRE(project.tempoChanges().size() == 1);

@@ -33,6 +33,11 @@ struct TimeSignature {
     int denominator = 4;
 };
 
+struct BarRange {
+    double startBeats = 0.0;
+    double endBeats = 0.0;
+};
+
 class Project {
 public:
     Project();
@@ -62,6 +67,8 @@ public:
     bool removeTimeSignature(double positionBeats);
     // The signature in effect at `beats` (defaults to 4/4 before the first change).
     TimeSignature timeSignatureAt(double beats) const;
+    // `barCount` bars starting at the bar containing `beats`.
+    BarRange barRangeAt(double beats, int barCount) const;
     // Replaces the whole map, normalizing order and guaranteeing a beat-0 entry.
     void resetTimeSignatures(std::vector<TimeSignature> signatures);
 
