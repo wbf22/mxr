@@ -1,6 +1,4 @@
 - look for memory leaks or other issues that could lag long sessions
-- set up alt drag for readjusting midi notes and clip lengths
-- stop midi notes when timeline line is readjusted
 - check if pitch bends when reized the same as midi clip still line up the same
 - make the default export path in the project folder if saved, otherwise to the desktop
 - auto snap to beat lines instead of half beat lines

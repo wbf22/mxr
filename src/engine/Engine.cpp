@@ -639,19 +639,23 @@ void Engine::flushNotesOff(float* interleaved, int channels, int frames) {
     applyMaster(plan, interleaved, channels, count, ctx);
 }
 
-void Engine::releaseNotesAcrossLoop(const RenderPlan& plan,
-                                    const std::vector<TempoChange>& tempoMap,
-                                    double loopEndSeconds) {
+// `seconds` is the transport time; with compensation each track's timeline
+// was read `readAheadFrames` ahead of it, so that is where its notes sound.
+void Engine::releaseNotesSustainingAt(const RenderPlan& plan,
+                                      const std::vector<TempoChange>& tempoMap, double seconds,
+                                      bool compensate) {
     for (const auto& track : plan.tracks) {
         if (!track->instrument || track->notes.empty()) continue;
 
+        const double readSeconds =
+            seconds + (compensate ? track->readAheadFrames / sampleRate_ : 0.0);
         MidiEvent offs[256];
         int count = 0;
         for (const RenderMidiNote& note : track->notes) {
             if (count >= 256) break;
             const double noteStart = timeAt(tempoMap, note.startBeats);
             const double noteEnd = timeAt(tempoMap, note.startBeats + note.lengthBeats);
-            if (noteStart < loopEndSeconds && noteEnd > loopEndSeconds) {
+            if (noteStart < readSeconds && noteEnd > readSeconds) {
                 MidiEvent e;
                 e.type = MidiEvent::Type::NoteOff;
                 e.pitch = note.pitch;
@@ -867,8 +871,15 @@ void Engine::render(float* interleaved, int channels, int frames) {
         lastPreroll_.store(prerollRemaining_, std::memory_order_relaxed);
     }
 
+    const bool seeked = !starting && std::fabs(beats - lastRenderEndBeat_) > 1e-3;
+    // Timeline notes sounding where playback left off would otherwise hang
+    // until their note-off at the old position comes round again.
+    if (seeked && plan) {
+        releaseNotesSustainingAt(*plan, tempoMap, timeAt(tempoMap, lastRenderEndBeat_),
+                                 lastRenderCompensated_);
+    }
     // (Re)start the metronome grid after play or a seek while playing.
-    if (!metroScheduleSet_ || std::fabs(beats - lastRenderEndBeat_) > 1e-3) {
+    if (!metroScheduleSet_ || seeked) {
         resetMetronomeSchedule(beats);
     }
 
@@ -983,7 +994,8 @@ void Engine::render(float* interleaved, int channels, int frames) {
             // Release notes that sustain across the seam so they do not hang when
             // playback jumps back; any that re-enter the loop are retriggered.
             if (plan) {
-                releaseNotesAcrossLoop(*plan, tempoMap, loopEndSeconds);
+                releaseNotesSustainingAt(*plan, tempoMap, loopEndSeconds,
+                                         /*compensate=*/false);
             }
             beats = loopStart + std::fmod(beats - loopEnd, loopEnd - loopStart);
             seconds = timeAt(tempoMap, beats);
@@ -992,6 +1004,7 @@ void Engine::render(float* interleaved, int channels, int frames) {
     }
 
     lastRenderEndBeat_ = beats;
+    lastRenderCompensated_ = compensate;
     transport.positionBeats.store(beats);
 }
 

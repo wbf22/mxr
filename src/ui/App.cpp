@@ -2994,7 +2994,12 @@ bool App::saveProjectToChosen() {
         directory = pickFolder();
         if (directory.empty()) return false;
     }
-    project_.transport().playing.store(false);
+    // Playback carries on through a save (autosave already does this), but a
+    // take in progress is finished first so it is included.
+    if (recording_) {
+        project_.transport().playing.store(false);
+        stopRecording();
+    }
     std::string error;
     if (!saveProject(project_, engine_, directory, &error)) {
         std::printf("mxr: save failed: %s\n", error.c_str());
@@ -5601,15 +5606,23 @@ void App::updateAutomationResize(float mouse_x, bool snapToGrid) {
     } else {
         const double newStart =
             std::clamp(mouse_beat, 0.0, std::max(0.0, originalEnd - minLength));
-        const double delta = newStart - autoResizeOriginal_.startBeats;
         autoResizePending_.startBeats = newStart;
         autoResizePending_.lengthBeats = originalEnd - newStart;
-        for (AutomationPoint& point : autoResizePending_.points) point.beat -= delta;
     }
     autoResizeElement_->SetProperty("left", px(beatToX(autoResizePending_.startBeats)));
     autoResizeElement_->SetProperty(
         "width", px(beatToX(autoResizePending_.startBeats + autoResizePending_.lengthBeats) -
                     beatToX(autoResizePending_.startBeats)));
+
+    // Points are absolute, so the curve is redrawn against the new left edge
+    // (first child, see appendAutomationStrip).
+    if (Rml::Element* curve = autoResizeElement_->GetFirstChild()) {
+        float minv = 0.0f;
+        float maxv = 1.0f;
+        autoTargetRange(autoResizePending_, minv, maxv);
+        curve->SetInnerRML("");
+        renderAutomationCurve(curve, autoResizePending_, 40.0, minv, maxv);
+    }
 }
 
 void App::endAutomationResize() {

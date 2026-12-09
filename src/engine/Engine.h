@@ -278,10 +278,11 @@ private:
                               double segmentStartSeconds, int frames, const ProcessContext& ctx);
     void renderIdle(float* interleaved, int channels, int frames);
     void flushNotesOff(float* interleaved, int channels, int frames);
-    // At a loop seam, queues note-offs for instrument notes that sustain across
-    // `loopEndSeconds` so they do not hang when playback jumps back.
-    void releaseNotesAcrossLoop(const RenderPlan& plan, const std::vector<TempoChange>& tempoMap,
-                                double loopEndSeconds);
+    // At a loop seam or a seek while playing, sends note-offs for instrument
+    // notes sustaining at `seconds` so they do not hang when playback jumps.
+    void releaseNotesSustainingAt(const RenderPlan& plan,
+                                  const std::vector<TempoChange>& tempoMap, double seconds,
+                                  bool compensate);
     // After a plan change (a clip/note removed, moved, or reassigned while
     // playing), queues note-offs for notes that were sounding under the old plan
     // but are gone from the new one, so they do not hang until transport stop.
@@ -382,6 +383,7 @@ private:
     double metroNextBeat_ = 0.0;
     bool metroScheduleSet_ = false;
     double lastRenderEndBeat_ = 0.0;
+    bool lastRenderCompensated_ = false;
 };
 
 } // namespace mxr
