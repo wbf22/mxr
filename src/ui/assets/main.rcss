@@ -329,6 +329,24 @@ button.primary:hover {
 	border: 1dp #3a5bd0;
 }
 
+/* Bypassed plugin: greyed out, so it reads as off. */
+.slot-row.disabled {
+	color: #6c7183;
+	background: #1c1e25;
+}
+
+.source-row.disabled {
+	border-color: #3a3e4c;
+}
+
+.slot-row.disabled .slot-tag {
+	color: #5a5f70;
+}
+
+.slot-row.disabled:hover {
+	background: #23262f;
+}
+
 .rec-btn {
 	flex: 0 0 auto;
 	font-size: 9dp;

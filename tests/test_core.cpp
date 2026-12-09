@@ -15,6 +15,7 @@
 #include "core/commands/AddAutomationClipCommand.h"
 #include "core/commands/AddClipCommand.h"
 #include "core/commands/AddMidiNoteCommand.h"
+#include "core/commands/AddPluginCommand.h"
 #include "core/commands/AddPluginAutomationCommand.h"
 #include "core/commands/AddTrackCommand.h"
 #include "core/commands/CompoundCommand.h"
@@ -140,6 +141,44 @@ TEST_CASE("master inserts are stored like a track's") {
     CHECK(project.movePlugin(kMasterTrackId, slot.id, 0));
     CHECK(project.removePlugin(kMasterTrackId, slot.id));
     CHECK(project.master().inserts.empty());
+}
+
+TEST_CASE("plugin slots get an enabled param that bypass toggles undoably") {
+    Project project;
+    const TrackId trackId = project.tracks().front().id;
+    UndoStack undo(project);
+
+    PluginSlot slot;
+    slot.id = project.allocId();
+    slot.name = "Chorus";
+    undo.perform(std::make_unique<AddPluginCommand>(trackId, slot));
+    const PluginSlot* added = project.findPlugin(trackId, slot.id);
+    REQUIRE(added);
+    const ParamId enabled = added->enabledParam;
+    REQUIRE(enabled != kInvalidParamId);
+    CHECK(project.pluginEnabled(*added));
+
+    undo.perform(std::make_unique<SetParamCommand>(enabled, 0.0f, "Disable plugin"));
+    CHECK_FALSE(project.pluginEnabled(*project.findPlugin(trackId, slot.id)));
+    undo.undo();
+    CHECK(project.pluginEnabled(*project.findPlugin(trackId, slot.id)));
+
+    // Redoing the add keeps the same param, so a redone bypass still applies.
+    undo.redo();
+    undo.undo();
+    undo.undo();
+    CHECK(project.findPlugin(trackId, slot.id) == nullptr);
+    undo.redo();
+    REQUIRE(project.findPlugin(trackId, slot.id));
+    CHECK(project.findPlugin(trackId, slot.id)->enabledParam == enabled);
+    undo.redo();
+    CHECK_FALSE(project.pluginEnabled(*project.findPlugin(trackId, slot.id)));
+}
+
+TEST_CASE("a slot without an enabled param counts as enabled") {
+    Project project;
+    PluginSlot slot;
+    CHECK(project.pluginEnabled(slot));
 }
 
 TEST_CASE("clearing a project resets the master bus") {

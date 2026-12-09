@@ -1587,6 +1587,9 @@ Rml::ElementPtr App::buildTrackHeader(const Track& track, bool is_master) {
         source->SetClass("slot-row", true);
         source->SetClass("source-row", true);
         source->SetId("source:" + std::to_string(track.id));
+        if (track.instrument && !project_.pluginEnabled(*track.instrument)) {
+            source->SetClass("disabled", true);
+        }
         Rml::ElementPtr sourceLabelEl = document_->CreateElement("span");
         sourceLabelEl->SetClass("slot-label", true);
         const std::string sourceLabel =
@@ -1611,6 +1614,7 @@ Rml::ElementPtr App::buildTrackHeader(const Track& track, bool is_master) {
         insert->SetClass("slot-row", true);
         insert->SetClass("insert-row", true);
         insert->SetId(makeInsertId(track.id, slot.id));
+        if (!project_.pluginEnabled(slot)) insert->SetClass("disabled", true);
         Rml::ElementPtr insertLabel = document_->CreateElement("span");
         insertLabel->SetClass("slot-label", true);
         insertLabel->SetInnerRML("<span class=\"slot-tag\">FX</span> " + slot.name);
@@ -6321,6 +6325,16 @@ Rml::String App::makeTrackId(TrackId track_id) {
     return "track:" + std::to_string(track_id);
 }
 
+const PluginSlot* App::findTrackPlugin(TrackId track_id, std::uint64_t slot_id) const {
+    const Track* track = project_.findTrack(track_id);
+    if (!track) return nullptr;
+    if (track->instrument && track->instrument->id == slot_id) return &*track->instrument;
+    for (const PluginSlot& slot : track->inserts) {
+        if (slot.id == slot_id) return &slot;
+    }
+    return nullptr;
+}
+
 Rml::String App::makeInsertId(TrackId track_id, std::uint64_t slot_id) {
     return "insert:" + std::to_string(track_id) + ":" + std::to_string(slot_id);
 }
@@ -6525,6 +6539,37 @@ void App::ProcessEvent(Rml::Event& event) {
             hideContextMenu();
 
             Rml::Element* target = event.GetTargetElement();
+
+            // A plugin row in a track header (instrument or insert, master too).
+            for (Rml::Element* e = target; e; e = e->GetParentNode()) {
+                const Rml::String& eid = e->GetId();
+                TrackId pluginTrack = 0;
+                std::uint64_t slotId = 0;
+                if (eid.rfind("source:", 0) == 0) {
+                    try {
+                        pluginTrack = std::stoull(eid.substr(7));
+                    } catch (...) {
+                    }
+                    if (const PluginSlot* inst = project_.findInstrument(pluginTrack)) {
+                        slotId = inst->id;
+                    }
+                } else if (eid.rfind("track:", 0) == 0) {
+                    break;
+                } else if (!parseInsertId(eid, pluginTrack, slotId)) {
+                    continue;
+                }
+                const PluginSlot* slot = slotId != 0 ? findTrackPlugin(pluginTrack, slotId) : nullptr;
+                if (!slot) break;
+                contextPluginTrack_ = pluginTrack;
+                contextPluginSlot_ = slotId;
+                showContextMenu(mouse_x, mouse_y,
+                                {{"ctx:toggleplugin", project_.pluginEnabled(*slot)
+                                                          ? "Disable plugin"
+                                                          : "Enable plugin"}});
+                event.StopPropagation();
+                return;
+            }
+
             TrackId headerTrack = 0;
             for (Rml::Element* e = target; e; e = e->GetParentNode()) {
                 const Rml::String& eid = e->GetId();
@@ -6957,6 +7002,17 @@ void App::ProcessEvent(Rml::Event& event) {
         }
         if (id == "ctx:removeclip" || id == "ctx:removeauto") {
             removeSelection();
+            hideContextMenu();
+            event.StopPropagation();
+            return;
+        }
+        if (id == "ctx:toggleplugin") {
+            if (const PluginSlot* slot = findTrackPlugin(contextPluginTrack_, contextPluginSlot_)) {
+                const bool enabled = project_.pluginEnabled(*slot);
+                undo_.perform(std::make_unique<SetParamCommand>(
+                    slot->enabledParam, enabled ? 0.0f : 1.0f,
+                    enabled ? "Disable plugin" : "Enable plugin"));
+            }
             hideContextMenu();
             event.StopPropagation();
             return;

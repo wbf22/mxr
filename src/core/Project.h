@@ -150,6 +150,12 @@ public:
     // used when the plugin itself is removed or replaced.
     std::vector<AutomationClip> removePluginAutomation(TrackId trackId, const PluginSlot& slot);
 
+    // Gives the slot its enabled Param if it has none yet. Commands call this
+    // before adding a slot so redo keeps the same ParamId.
+    void ensurePluginEnabledParam(PluginSlot& slot);
+    // A slot without an enabled Param counts as enabled.
+    bool pluginEnabled(const PluginSlot& slot) const;
+
     bool setInstrument(TrackId trackId, const PluginSlot& slot);
     bool removeInstrument(TrackId trackId);
     PluginSlot* findInstrument(TrackId trackId);

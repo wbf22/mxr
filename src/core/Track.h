@@ -61,6 +61,9 @@ struct PluginSlot {
     // plugin's default.
     std::vector<std::uint8_t> state;
     std::vector<PluginParamBinding> paramBindings;
+    // Bool Param: 1 processes the plugin, 0 bypasses it. Created when the slot
+    // is first added to a track (see Project::ensurePluginEnabledParam).
+    ParamId enabledParam = kInvalidParamId;
 };
 
 struct Track {

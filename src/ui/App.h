@@ -361,6 +361,7 @@ private:
     static Rml::String makeFaderId(TrackId track_id);
     static Rml::String makeTrackId(TrackId track_id);
     static Rml::String makeInsertId(TrackId track_id, std::uint64_t slot_id);
+    const PluginSlot* findTrackPlugin(TrackId track_id, std::uint64_t slot_id) const;
     static Rml::String makeAutomationId(TrackId track_id, AutomationClipId clip_id);
     static bool parseAutomationId(const Rml::String& element_id, TrackId& track_id,
                                   AutomationClipId& clip_id);
@@ -477,6 +478,8 @@ private:
     // Keys currently held, used to suppress auto-repeat of global shortcuts.
     std::set<int> keysDown_;
     TrackId contextTrack_ = 0;
+    TrackId contextPluginTrack_ = 0;
+    std::uint64_t contextPluginSlot_ = 0;
     std::vector<PluginInfo> scannedPlugins_;
 
     SlotMode slotMode_ = SlotMode::None;

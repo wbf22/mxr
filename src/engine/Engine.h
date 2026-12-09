@@ -57,6 +57,9 @@ struct RenderTrack {
     std::vector<RenderClip> clips;
     std::vector<RenderMidiNote> notes;
     AudioNode* instrument = nullptr;
+    // A bypassed instrument leaves `instrument` null but must not fall back to
+    // the built-in test synth.
+    bool instrumentBypassed = false;
     std::vector<AudioNode*> inserts;
     // Automation clips baked from the track, each active over its own beat
     // range (a later clip overrides an earlier one in the overlap). Empty means

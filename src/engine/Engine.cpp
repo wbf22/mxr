@@ -474,7 +474,7 @@ void Engine::processTrack(const RenderPlan& plan, std::size_t index,
 
     if (renderTimeline) {
         renderTrackSources(track, tempoMap, readSeconds, count, scratch,
-                           track.instrument == nullptr);
+                           track.instrument == nullptr && !track.instrumentBypassed);
     }
 
     // Solo mutes a track's own generators without blocking audio routed in from
@@ -1264,12 +1264,20 @@ void Engine::rebuildPlan(const Project& project) {
             renderTrack->clips.push_back(std::move(renderClip));
         }
 
+        // Bypassed slots still get an instance (so their state saves, loads
+        // and survives the bypass) but are left out of the plan.
         if (track.instrument) {
-            renderTrack->instrument = ensureInstance(*track.instrument, true);
+            AudioNode* node = ensureInstance(*track.instrument, true);
+            if (project.pluginEnabled(*track.instrument)) {
+                renderTrack->instrument = node;
+            } else {
+                renderTrack->instrumentBypassed = true;
+            }
         }
 
         for (const PluginSlot& slot : track.inserts) {
-            if (AudioNode* node = ensureInstance(slot, false)) {
+            AudioNode* node = ensureInstance(slot, false);
+            if (node && project.pluginEnabled(slot)) {
                 renderTrack->inserts.push_back(node);
             }
         }
@@ -1337,7 +1345,8 @@ void Engine::rebuildPlan(const Project& project) {
     auto masterRender = std::make_unique<RenderTrack>();
     masterRender->id = kMasterTrackId;
     for (const PluginSlot& slot : project.master().inserts) {
-        if (AudioNode* node = ensureInstance(slot, false)) {
+        AudioNode* node = ensureInstance(slot, false);
+        if (node && project.pluginEnabled(slot)) {
             masterRender->inserts.push_back(node);
         }
     }

@@ -24,6 +24,7 @@ public:
             old_.reset();
         }
         if (slot_) {
+            project.ensurePluginEnabledParam(*slot_);
             project.setInstrument(trackId_, *slot_);
         } else {
             project.removeInstrument(trackId_);

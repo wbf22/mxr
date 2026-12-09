@@ -89,6 +89,12 @@ Track* Project::insertTrackAt(Track track, std::size_t index, float volume) {
     remap.emplace_back(oldPan, track.panParam);
 
     auto rebind = [&](PluginSlot& slot) {
+        if (const Param* enabled = params_.find(slot.enabledParam)) {
+            const float value = enabled->value;
+            slot.enabledParam = kInvalidParamId;
+            ensurePluginEnabledParam(slot);
+            params_.setValue(slot.enabledParam, value);
+        }
         for (PluginParamBinding& binding : slot.paramBindings) {
             const Param* old = params_.find(binding.param);
             const ParamId fresh =
@@ -569,10 +575,22 @@ bool Project::updateAutomationClip(TrackId trackId, const AutomationClip& clip) 
     return true;
 }
 
+void Project::ensurePluginEnabledParam(PluginSlot& slot) {
+    if (params_.find(slot.enabledParam)) return;
+    slot.enabledParam =
+        params_.create(slot.name + " Enabled", ParamType::Bool, {0.0f, 1.0f}, 1.0f);
+}
+
+bool Project::pluginEnabled(const PluginSlot& slot) const {
+    const Param* param = params_.find(slot.enabledParam);
+    return !param || param->value > 0.5f;
+}
+
 bool Project::setInstrument(TrackId trackId, const PluginSlot& slot) {
     Track* track = findTrack(trackId);
     if (!track) return false;
     track->instrument = slot;
+    ensurePluginEnabledParam(*track->instrument);
     markChanged();
     return true;
 }
@@ -605,7 +623,9 @@ bool Project::insertPlugin(TrackId trackId, std::size_t index, const PluginSlot&
     Track* track = findTrack(trackId);
     if (!track) return false;
     if (index > track->inserts.size()) index = track->inserts.size();
-    track->inserts.insert(track->inserts.begin() + static_cast<std::ptrdiff_t>(index), slot);
+    auto it =
+        track->inserts.insert(track->inserts.begin() + static_cast<std::ptrdiff_t>(index), slot);
+    ensurePluginEnabledParam(*it);
     markChanged();
     return true;
 }

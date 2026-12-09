@@ -240,15 +240,17 @@ void writeTrackCsv(const fs::path& dir, const Track& track, const Project& proje
     out << "output," << outputIndex << "\n";
 }
 
-void writeTrackPlugins(const fs::path& dir, const Track& track, const Engine& engine) {
+void writeTrackPlugins(const fs::path& dir, const Project& project, const Track& track,
+                       const Engine& engine) {
     std::ofstream out(dir / "plugins.csv");
-    out << "kind,order,name,path,uid,pluginId,statefile\n";
+    out << "kind,order,name,path,uid,pluginId,statefile,enabled\n";
 
     auto writeSlot = [&](const char* kind, int order, const PluginSlot& slot,
                          const std::string& stateFile) {
         out << kind << "," << order << "," << csvEscape(slot.name) << ","
             << csvEscape(slot.path) << "," << csvEscape(slot.uid) << ","
-            << csvEscape(slot.pluginId) << "," << csvEscape(stateFile) << "\n";
+            << csvEscape(slot.pluginId) << "," << csvEscape(stateFile) << ","
+            << (project.pluginEnabled(slot) ? 1 : 0) << "\n";
     };
 
     std::set<std::string> usedNames;
@@ -293,6 +295,11 @@ void loadTrackPlugins(const fs::path& dir, TrackId trackId, Project& project,
         slot.path = row[3];
         slot.uid = row[4];
         slot.pluginId = row[5];
+        // Older projects have no enabled column; their plugins load enabled.
+        if (row.size() >= 8 && row[7] == "0") {
+            project.ensurePluginEnabledParam(slot);
+            project.params().setValue(slot.enabledParam, 0.0f);
+        }
         if (row[0] == "instrument") {
             project.setInstrument(trackId, slot);
         } else if (row[0] == "insert") {
@@ -408,7 +415,7 @@ bool saveProject(const Project& project, const Engine& engine, const std::string
         fs::create_directories(trackDir, ec);
 
         writeTrackCsv(trackDir, track, project);
-        writeTrackPlugins(trackDir, track, engine);
+        writeTrackPlugins(trackDir, project, track, engine);
 
         std::ofstream out(trackDir / "clips.csv");
         out << "clip_id,name,type,file,start_beats,length_beats,offset_seconds\n";
@@ -462,7 +469,7 @@ bool saveProject(const Project& project, const Engine& engine, const std::string
         const fs::path masterDir = fs::path(directory) / "master";
         fs::create_directories(masterDir, ec);
         writeTrackCsv(masterDir, project.master(), project);
-        writeTrackPlugins(masterDir, project.master(), engine);
+        writeTrackPlugins(masterDir, project, project.master(), engine);
         writeAutomation(masterDir, project.master());
     }
 
