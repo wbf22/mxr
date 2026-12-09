@@ -1,4 +1,3 @@
 - look for memory leaks or other issues that could lag long sessions
-- volume on midi notes
 - close open plugins when closing a project
 - thing to turn on and off plugins on tracks

@@ -2,7 +2,9 @@
 
 #include <algorithm>
 #include <cctype>
+#include <atomic>
 #include <chrono>
+#include <csignal>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -70,6 +72,12 @@ namespace mxr {
 namespace {
 
 constexpr int kDefaultLoopBars = 4;
+
+// Set by SIGINT/SIGTERM so the frame loop exits and the normal shutdown runs
+// (closing plugins) instead of the process dying mid-frame.
+std::atomic<bool> g_quitSignal{false};
+
+void handleQuitSignal(int) { g_quitSignal.store(true); }
 
 // Queries the live key state: the backend's cached modifier state goes stale
 // after a key release.
@@ -679,6 +687,8 @@ void App::shutdown() {
     windowDragElement_ = nullptr;
     laneElements_.clear();
     faderRefs_.clear();
+    // Close plugin editors while the window system is still up.
+    engine_.releaseAllPlugins();
     if (rmlReady_) {
         Rml::Shutdown();
         rmlReady_ = false;
@@ -829,11 +839,24 @@ bool App::keyDownCallback(Rml::Context* /*context*/, Rml::Input::KeyIdentifier k
 int App::run() {
     if (!init()) return 1;
 
+#if !defined(_WIN32)
+    struct sigaction action {};
+    action.sa_handler = &handleQuitSignal;
+    sigemptyset(&action.sa_mask);
+    sigaction(SIGINT, &action, nullptr);
+    sigaction(SIGTERM, &action, nullptr);
+    sigaction(SIGHUP, &action, nullptr);
+#endif
+
     // Frame pacing is manual so the loop keeps turning even if the window gets
     // occluded (see the vsync toggle in frame()).
     using Clock = std::chrono::steady_clock;
     auto nextFrame = Clock::now();
     while (Backend::ProcessEvents(context_, &App::keyDownCallback)) {
+        if (g_quitSignal.load()) {
+            // Not a user-confirmed quit, so keep the autosave for recovery.
+            return 0;
+        }
         frame();
         nextFrame += std::chrono::milliseconds(16);
         if (nextFrame > Clock::now()) {
@@ -3242,6 +3265,9 @@ void App::openProjectFromPicker() {
 
 bool App::loadProjectFrom(const std::string& directory) {
     project_.transport().playing.store(false);
+    // The old project's instances and editor windows go away; leaving them
+    // would also let the new project's slot ids pick up the wrong plugins.
+    engine_.releaseAllPlugins();
     std::string error;
     if (!loadProject(project_, engine_, directory, &error)) {
         std::printf("mxr: load failed: %s\n", error.c_str());

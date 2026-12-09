@@ -79,6 +79,7 @@ Engine::Engine(Project& project) : project_(project) {
 
 Engine::~Engine() {
     stop();
+    for (auto& entry : pluginInstances_) entry.second->closeEditor();
     if (device_) {
         ma_device_uninit(device_);
         delete device_;
@@ -1405,6 +1406,28 @@ bool Engine::openPluginEditor(std::uint64_t slotId) {
         it = pluginInstances_.find(slotId);
     }
     return it != pluginInstances_.end() && it->second->openEditor();
+}
+
+void Engine::releaseAllPlugins() {
+    for (auto& entry : pluginInstances_) entry.second->closeEditor();
+
+    // Stopping the device waits out any callback in flight, so nothing on the
+    // audio thread can still hold a plan or an instance while they are freed.
+    const bool wasRunning = device_ && running_;
+    if (wasRunning) ma_device_stop(device_);
+
+    QueuedNoteOff stale[64];
+    while (pendingNoteOffs_.pop(stale, 64) > 0) {
+    }
+    delete plan_.exchange(nullptr, std::memory_order_acq_rel);
+    for (const auto& entry : retired_) delete entry.first;
+    retired_.clear();
+    wasPlaying_ = false;
+
+    pluginInstances_.clear();
+    latencySnapshot_.clear();
+
+    if (wasRunning && ma_device_start(device_) != MA_SUCCESS) running_ = false;
 }
 
 void Engine::closePluginEditor(std::uint64_t slotId) {

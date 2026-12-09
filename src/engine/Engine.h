@@ -161,6 +161,12 @@ public:
     bool openPluginEditor(std::uint64_t slotId);
     void closePluginEditor(std::uint64_t slotId);
 
+    // Closes every plugin editor and destroys every hosted instance (control
+    // thread). Instances are keyed by slot id and ids restart per project, so
+    // this must run before another project is loaded. The plan is dropped too
+    // (it points at the instances); the next rebuildPlan recreates both.
+    void releaseAllPlugins();
+
     // Services hosted plugin editor event loops. Call once per control-thread
     // frame.
     void pollPluginEditors();
