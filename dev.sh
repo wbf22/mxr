@@ -8,7 +8,7 @@
 #   ./dev.sh test         build and run the unit tests
 #   ./dev.sh run          build and launch the app
 #   ./dev.sh package [gen] build a Release package (.deb; DMG on macOS)
-#   ./dev.sh clean        delete the build directory
+#   ./dev.sh clean        delete the build and build-release directories
 #   ./dev.sh configure [extra cmake args...]
 #
 set -euo pipefail
@@ -142,8 +142,8 @@ case "${1:-build}" in
     echo "package written to $pkg_dir"
     ;;
   clean)
-    rm -rf "$build_dir"
-    echo "removed $build_dir"
+    rm -rf "$build_dir" "$root/build-release"
+    echo "removed $build_dir and $root/build-release"
     ;;
   configure|reconfigure)
     configure "${@:2}"
