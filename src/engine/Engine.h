@@ -124,6 +124,11 @@ public:
     bool isRunning() const { return running_; }
 
     bool loadFileAsset(const std::string& path);
+    // Frees decoded audio no clip in `project` uses. Undo history can point at
+    // other assets, so call this only when that history is cleared too (e.g.
+    // on opening a project).
+    // `alsoKeep` lists clips held elsewhere (the clipboard) whose audio stays.
+    void pruneAssets(const Project& project, const std::vector<Clip>& alsoKeep = {});
     std::string createToneAsset(double seconds, double frequency);
     double assetDurationSeconds(const std::string& key) const;
     std::shared_ptr<const AudioClipData> asset(const std::string& key) const {

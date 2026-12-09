@@ -87,6 +87,16 @@ std::string AssetLibrary::createTone(double seconds, double frequency, double sa
     return name;
 }
 
+void AssetLibrary::retainOnly(const std::unordered_set<std::string>& keep) {
+    for (auto it = assets_.begin(); it != assets_.end();) {
+        if (keep.count(it->first)) {
+            ++it;
+        } else {
+            it = assets_.erase(it);
+        }
+    }
+}
+
 void AssetLibrary::add(const std::string& key, std::shared_ptr<const AudioClipData> data) {
     if (key.empty() || !data) return;
     assets_[key] = std::move(data);

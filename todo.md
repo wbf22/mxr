@@ -1,2 +1,1 @@
 - look for memory leaks or other issues that could lag long sessions
-- thing to turn on and off plugins on tracks

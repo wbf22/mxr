@@ -4,6 +4,7 @@
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace mxr {
@@ -25,6 +26,10 @@ public:
     std::string createTone(double seconds, double frequency, double sampleRate);
     void add(const std::string& key, std::shared_ptr<const AudioClipData> data);
     double durationSeconds(const std::string& key) const;
+    // Drops every asset whose key is not in `keep`. Render plans hold their
+    // own shared_ptrs, so buffers still playing are freed only once retired.
+    void retainOnly(const std::unordered_set<std::string>& keep);
+    std::size_t size() const { return assets_.size(); }
 
 private:
     std::unordered_map<std::string, std::shared_ptr<const AudioClipData>> assets_;

@@ -1417,6 +1417,21 @@ bool Engine::openPluginEditor(std::uint64_t slotId) {
     return it != pluginInstances_.end() && it->second->openEditor();
 }
 
+void Engine::pruneAssets(const Project& project, const std::vector<Clip>& alsoKeep) {
+    std::unordered_set<std::string> keep;
+    for (const Clip& clip : alsoKeep) {
+        if (!clip.source.empty()) keep.insert(clip.source);
+    }
+    auto collect = [&](const Track& track) {
+        for (const Clip& clip : track.clips) {
+            if (!clip.source.empty()) keep.insert(clip.source);
+        }
+    };
+    collect(project.master());
+    for (const Track& track : project.tracks()) collect(track);
+    assets_.retainOnly(keep);
+}
+
 void Engine::releaseAllPlugins() {
     for (auto& entry : pluginInstances_) entry.second->closeEditor();
 

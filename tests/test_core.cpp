@@ -1355,3 +1355,19 @@ TEST_CASE("read-ahead covers each track's whole path to the output") {
     CHECK(none.maxReadAhead == 0);
     CHECK(none.readAhead[1] == 0);
 }
+
+TEST_CASE("asset library keeps only the listed assets") {
+    AssetLibrary library;
+    const std::string a = library.createTone(0.01, 440.0, 48000.0);
+    const std::string b = library.createTone(0.01, 220.0, 48000.0);
+    REQUIRE(library.size() == 2);
+
+    const std::shared_ptr<const AudioClipData> held = library.get(b);
+    library.retainOnly({a});
+    CHECK(library.size() == 1);
+    CHECK(library.get(a) != nullptr);
+    CHECK(library.get(b) == nullptr);
+    // A buffer still referenced elsewhere (e.g. by a render plan) stays valid.
+    REQUIRE(held != nullptr);
+    CHECK_FALSE(held->samples.empty());
+}

@@ -3279,6 +3279,7 @@ bool App::loadProjectFrom(const std::string& directory) {
         // A failed load may have cleared the project part-way; show what is
         // actually there rather than stale timeline elements.
         undo_.clear();
+        engine_.pruneAssets(project_, clipClipboard_);
         markSaved();
         engine_.rebuildPlan(project_);
         buildRulerTicks();
@@ -3286,6 +3287,7 @@ bool App::loadProjectFrom(const std::string& directory) {
         return false;
     }
     undo_.clear();
+    engine_.pruneAssets(project_, clipClipboard_);
     markSaved();
     selectedTrack_ = project_.tracks().empty() ? 0 : project_.tracks().front().id;
     selectedClip_ = 0;
