@@ -2204,11 +2204,11 @@ void App::setPanFill(Rml::Element* fill, float pan) {
     fill->SetProperty("width", std::to_string(std::fabs(pan) * 50.0f) + "%");
 }
 
-void App::updateDrag(float mouse_x, float mouse_y, bool snapSeek) {
+void App::updateDrag(float mouse_x, float mouse_y, bool snapToGrid) {
     if (dragMode_ == DragMode::Seek) {
         const double left = ruler_->GetAbsoluteLeft();
         double beat = std::clamp(xToBeat(mouse_x - left), 0.0, timelineBeats_);
-        if (snapSeek) beat = std::clamp(snap(beat), 0.0, timelineBeats_);
+        if (snapToGrid) beat = std::clamp(snap(beat), 0.0, timelineBeats_);
         project_.transport().positionBeats.store(beat);
         lastPlayheadLeft_ = -1.0f;
         return;
@@ -2225,7 +2225,7 @@ void App::updateDrag(float mouse_x, float mouse_y, bool snapSeek) {
 
     const double laneLeft = dragLane_ ? dragLane_->GetAbsoluteLeft() : 0.0;
     double beat = xToBeat(mouse_x - laneLeft) - dragGrabBeats_;
-    beat = std::clamp(snap(beat), 0.0, timelineBeats_);
+    beat = std::clamp(snapToGrid ? snap(beat) : beat, 0.0, timelineBeats_);
     dragPendingStart_ = beat;
 
     if (dragGroup_) {
@@ -3397,8 +3397,9 @@ void App::updateNoteDrag(float mouse_x, float mouse_y, bool snapToGrid) {
         if (grab == dragNotesOriginal_.end()) return;
 
         const double mouseBeat = (mouse_x - prGrid_->GetAbsoluteLeft()) / prPixelsPerBeat_;
+        const double rawStart = mouseBeat - dragNoteGrabBeats_;
         const double newStart = std::max(
-            0.0, std::round((mouseBeat - dragNoteGrabBeats_) / prGridBeats_) * prGridBeats_);
+            0.0, snapToGrid ? std::round(rawStart / prGridBeats_) * prGridBeats_ : rawStart);
         const double deltaBeats = newStart - grab->second.startBeats;
         const int row = static_cast<int>(
             std::floor((mouse_y - prGrid_->GetAbsoluteTop()) / prRowHeight_));
@@ -5734,14 +5735,14 @@ void App::beginAutomationMove(Rml::Element* element, float mouse_x) {
     buildDragGroup(clip->startBeats);
 }
 
-void App::updateAutomationMove(float mouse_x) {
+void App::updateAutomationMove(float mouse_x, bool snapToGrid) {
     if (!autoMoveElement_) return;
     dragMoved_ = true;
     Rml::Element* row = autoMoveElement_->GetParentNode();
     if (!row) return;
     const double origin = row->GetAbsoluteLeft();
     double start = xToBeat(mouse_x - origin) - autoMoveGrabBeats_;
-    start = std::max(snap(start), 0.0);
+    start = std::max(snapToGrid ? snap(start) : start, 0.0);
     double delta = start - autoMoveOriginal_.startBeats;
 
     if (dragGroup_) {
@@ -6635,7 +6636,7 @@ void App::ProcessEvent(Rml::Event& event) {
                    dragMode_ == DragMode::AutoResizeRight) {
             updateAutomationResize(move_x, !move_alt);
         } else if (dragMode_ == DragMode::AutoMove) {
-            updateAutomationMove(move_x);
+            updateAutomationMove(move_x, !move_alt);
         } else if (dragMode_ == DragMode::AutoPoint) {
             updateAutomationPointDrag(move_x, move_y);
         } else if (dragMode_ == DragMode::WindowMove) {

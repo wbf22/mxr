@@ -163,7 +163,7 @@ private:
     // The value an automation lane on `param` drives at `beat`, if one covers it
     // (mirrors the engine: the last covering lane wins).
     bool automatedValue(const Track& track, ParamId param, double beat, float& value) const;
-    void updateDrag(float mouse_x, float mouse_y, bool snapSeek);
+    void updateDrag(float mouse_x, float mouse_y, bool snapToGrid);
     void updateFader(float mouse_x);
     void endDrag();
 
@@ -246,7 +246,7 @@ private:
     void updateAutomationResize(float mouse_x, bool snapToGrid);
     void endAutomationResize();
     void beginAutomationMove(Rml::Element* element, float mouse_x);
-    void updateAutomationMove(float mouse_x);
+    void updateAutomationMove(float mouse_x, bool snapToGrid);
     void endAutomationMove();
     void selectAutomation(TrackId track_id, AutomationClipId clip_id, bool additive = false);
     void renderAutomationCurve(Rml::Element* container, const AutomationClip& clip,
