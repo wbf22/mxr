@@ -81,6 +81,12 @@ bool ctrlOrCmdHeld() {
                       glfwGetKey(window, GLFW_KEY_RIGHT_SUPER) == GLFW_PRESS);
 }
 
+bool altHeld() {
+    GLFWwindow* window = glfwGetCurrentContext();
+    return window && (glfwGetKey(window, GLFW_KEY_LEFT_ALT) == GLFW_PRESS ||
+                      glfwGetKey(window, GLFW_KEY_RIGHT_ALT) == GLFW_PRESS);
+}
+
 double nowSeconds() {
     return std::chrono::duration<double>(
                std::chrono::steady_clock::now().time_since_epoch())
@@ -91,6 +97,8 @@ constexpr double kSnapBeats = 0.25;
 // Timeline drag grid: half of the ruler's beat lines (an eighth note), which
 // the ruler draws at every quarter-note beat whatever the time signature.
 constexpr double kGridBeats = 0.5;
+// Smallest length an unsnapped (Alt) edge drag can shrink a clip or note to.
+constexpr double kMinFreeBeats = 1.0 / 64.0;
 
 constexpr int kPrLowNote = 24;   // C1
 constexpr int kPrHighNote = 96;  // C7
@@ -2339,23 +2347,24 @@ void App::beginClipResize(Rml::Element* element, float mouse_x, int edge) {
     (void)mouse_x;
 }
 
-void App::updateClipResize(float mouse_x) {
+void App::updateClipResize(float mouse_x, bool snapToGrid) {
     if ((dragMode_ != DragMode::ClipResizeLeft && dragMode_ != DragMode::ClipResizeRight) ||
         !clipResizeElement_) {
         return;
     }
 
     const double laneLeft = clipResizeLane_ ? clipResizeLane_->GetAbsoluteLeft() : 0.0;
-    const double mouseBeat = snap(xToBeat(mouse_x - laneLeft));
+    const double rawBeat = xToBeat(mouse_x - laneLeft);
+    const double mouseBeat = snapToGrid ? snap(rawBeat) : rawBeat;
+    const double minLength = snapToGrid ? kGridBeats : kMinFreeBeats;
     const Clip& original = clipResizeOriginal_;
     const double originalEnd = original.startBeats + original.lengthBeats;
 
     Clip updated = original;
     if (dragMode_ == DragMode::ClipResizeRight) {
-        const double end = std::max(mouseBeat, original.startBeats + kGridBeats);
+        const double end = std::max(mouseBeat, original.startBeats + minLength);
         updated.lengthBeats = end - original.startBeats;
     } else {
-        const double minLength = kGridBeats;
         const double start = std::clamp(mouseBeat, 0.0, std::max(0.0, originalEnd - minLength));
         const double delta = start - original.startBeats;
         updated.startBeats = start;
@@ -3298,7 +3307,7 @@ void App::beginNoteDrag(const Rml::String& element_id, float mouse_x, float mous
     }
 }
 
-void App::updateNoteDrag(float mouse_x, float mouse_y) {
+void App::updateNoteDrag(float mouse_x, float mouse_y, bool snapToGrid) {
     if (!prGrid_) return;
 
     if (dragMode_ == DragMode::MidiMove) {
@@ -3329,15 +3338,17 @@ void App::updateNoteDrag(float mouse_x, float mouse_y) {
     const double mouseBeat = (mouse_x - prGrid_->GetAbsoluteLeft()) / prPixelsPerBeat_;
     const double originalEnd = dragResizeOriginal_.startBeats + dragResizeOriginal_.lengthBeats;
 
+    const double edgeBeat =
+        snapToGrid ? std::round(mouseBeat / prGridBeats_) * prGridBeats_ : mouseBeat;
+    const double minLength = snapToGrid ? prGridBeats_ : kMinFreeBeats;
+
     MidiNote updated = dragResizeOriginal_;
     if (dragMode_ == DragMode::MidiResizeRight) {
-        const double end = std::round(mouseBeat / prGridBeats_) * prGridBeats_;
-        updated.lengthBeats = std::max(prGridBeats_, end - dragResizeOriginal_.startBeats);
+        updated.lengthBeats = std::max(minLength, edgeBeat - dragResizeOriginal_.startBeats);
     } else {
-        double start = std::round(mouseBeat / prGridBeats_) * prGridBeats_;
-        start = std::clamp(start, 0.0, std::max(0.0, originalEnd - prGridBeats_));
+        const double start = std::clamp(edgeBeat, 0.0, std::max(0.0, originalEnd - minLength));
         updated.startBeats = start;
-        updated.lengthBeats = std::max(prGridBeats_, originalEnd - start);
+        updated.lengthBeats = std::max(minLength, originalEnd - start);
     }
 
     dragResizePending_ = updated;
@@ -5519,12 +5530,7 @@ void App::updateAutomationPointDrag(float mouse_x, float mouse_y) {
     beat = std::clamp(beat, autoEditPreview_.startBeats,
                       autoEditPreview_.startBeats + autoEditPreview_.lengthBeats);
 
-    bool alt = false;
-    if (GLFWwindow* window = glfwGetCurrentContext()) {
-        alt = glfwGetKey(window, GLFW_KEY_LEFT_ALT) == GLFW_PRESS ||
-              glfwGetKey(window, GLFW_KEY_RIGHT_ALT) == GLFW_PRESS;
-    }
-    if (!alt) {
+    if (!altHeld()) {
         beat = autoEditPreview_.startBeats +
                std::round((beat - autoEditPreview_.startBeats) / autoEditGridBeats_) *
                    autoEditGridBeats_;
@@ -5574,25 +5580,27 @@ void App::beginAutomationResize(Rml::Element* element, float mouse_x, int edge) 
     autoResizeOriginal_ = *clip;
     autoResizePending_ = *clip;
     dragMode_ = edge == 1 ? DragMode::AutoResizeLeft : DragMode::AutoResizeRight;
-    updateAutomationResize(mouse_x);
+    updateAutomationResize(mouse_x, true);
 }
 
-void App::updateAutomationResize(float mouse_x) {
+void App::updateAutomationResize(float mouse_x, bool snapToGrid) {
     if (!autoResizeElement_) return;
     Rml::Element* row = autoResizeElement_->GetParentNode();
     if (!row) return;
     const double origin = row->GetAbsoluteLeft();
-    const double mouse_beat = snap(xToBeat(mouse_x - origin));
+    const double raw_beat = xToBeat(mouse_x - origin);
+    const double mouse_beat = snapToGrid ? snap(raw_beat) : raw_beat;
+    const double minLength = snapToGrid ? kGridBeats : kMinFreeBeats;
     const double originalEnd = autoResizeOriginal_.startBeats + autoResizeOriginal_.lengthBeats;
 
     autoResizePending_ = autoResizeOriginal_;
     if (dragMode_ == DragMode::AutoResizeRight) {
         const double newEnd = std::max(
-            mouse_beat, autoResizeOriginal_.startBeats + kGridBeats);
+            mouse_beat, autoResizeOriginal_.startBeats + minLength);
         autoResizePending_.lengthBeats = newEnd - autoResizeOriginal_.startBeats;
     } else {
         const double newStart =
-            std::clamp(mouse_beat, 0.0, std::max(0.0, originalEnd - kGridBeats));
+            std::clamp(mouse_beat, 0.0, std::max(0.0, originalEnd - minLength));
         const double delta = newStart - autoResizeOriginal_.startBeats;
         autoResizePending_.startBeats = newStart;
         autoResizePending_.lengthBeats = originalEnd - newStart;
@@ -6345,7 +6353,7 @@ void App::ProcessEvent(Rml::Event& event) {
         if (id == "ruler") {
             // Don't stop propagation: RmlUi only emits a following dblclick if
             // the mousedown was not consumed (needed to clear the loop).
-            const bool alt = event.GetParameter<int>("alt_key", 0) != 0;
+            const bool alt = altHeld();
             if (ctrlOrCmdHeld()) {
                 beginLoopDrag(mouse_x, !alt);
             } else {
@@ -6517,12 +6525,13 @@ void App::ProcessEvent(Rml::Event& event) {
     } else if (type == "mousemove") {
         const float move_x = event.GetParameter<float>("mouse_x", 0.0f);
         const float move_y = event.GetParameter<float>("mouse_y", 0.0f);
+        const bool move_alt = altHeld();
         if (keyboardDragging_) {
             dragKeyboardTo(event.GetTargetElement());
             event.StopPropagation();
         } else if (dragMode_ == DragMode::MidiMove || dragMode_ == DragMode::MidiResizeLeft ||
             dragMode_ == DragMode::MidiResizeRight) {
-            updateNoteDrag(move_x, move_y);
+            updateNoteDrag(move_x, move_y, !move_alt);
         } else if (dragMode_ == DragMode::SelectBox) {
             updateBoxSelect(move_x, move_y);
         } else if (dragMode_ == DragMode::TimelineSelect) {
@@ -6531,10 +6540,10 @@ void App::ProcessEvent(Rml::Event& event) {
             updateTimelineScrollDrag(move_x);
             event.StopPropagation();
         } else if (dragMode_ == DragMode::ClipResizeLeft || dragMode_ == DragMode::ClipResizeRight) {
-            updateClipResize(move_x);
+            updateClipResize(move_x, !move_alt);
         } else if (dragMode_ == DragMode::AutoResizeLeft ||
                    dragMode_ == DragMode::AutoResizeRight) {
-            updateAutomationResize(move_x);
+            updateAutomationResize(move_x, !move_alt);
         } else if (dragMode_ == DragMode::AutoMove) {
             updateAutomationMove(move_x);
         } else if (dragMode_ == DragMode::AutoPoint) {
@@ -6548,8 +6557,7 @@ void App::ProcessEvent(Rml::Event& event) {
             updateEditorSeek(move_x);
             event.StopPropagation();
         } else if (dragMode_ != DragMode::None) {
-            const bool alt = event.GetParameter<int>("alt_key", 0) != 0;
-            updateDrag(move_x, move_y, !alt);
+            updateDrag(move_x, move_y, !move_alt);
         } else if (Rml::Element* target = event.GetTargetElement()) {
             // Show the resize cursor when hovering a note's edge. The handles
             // that used to do this per-element are gone (they tripled the

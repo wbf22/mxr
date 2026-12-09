@@ -153,7 +153,7 @@ private:
     void updateWindowDrag(float mouse_x, float mouse_y);
     void endWindowDrag();
     void beginClipResize(Rml::Element* element, float mouse_x, int edge);
-    void updateClipResize(float mouse_x);
+    void updateClipResize(float mouse_x, bool snapToGrid);
     void endClipResize();
     void beginFaderDrag(Rml::Element* element, float mouse_x);
     void setPanFill(Rml::Element* fill, float pan);
@@ -240,7 +240,7 @@ private:
     void updateAutomationPointDrag(float mouse_x, float mouse_y);
     void endAutomationPointDrag();
     void beginAutomationResize(Rml::Element* element, float mouse_x, int edge);
-    void updateAutomationResize(float mouse_x);
+    void updateAutomationResize(float mouse_x, bool snapToGrid);
     void endAutomationResize();
     void beginAutomationMove(Rml::Element* element, float mouse_x);
     void updateAutomationMove(float mouse_x);
@@ -282,7 +282,7 @@ private:
     int noteEdgeAt(const MidiNote& note, float mouse_x) const;
     int noteEdgeModeForSpan(double startBeats, double lengthBeats, float mouse_x) const;
     int noteEdgeModeForId(const Rml::String& element_id, float mouse_x) const;
-    void updateNoteDrag(float mouse_x, float mouse_y);
+    void updateNoteDrag(float mouse_x, float mouse_y, bool snapToGrid);
     void endNoteDrag();
     void updateNoteElement(std::uint64_t note_id, const MidiNote& note);
     void beginBoxSelect(float mouse_x, float mouse_y);
