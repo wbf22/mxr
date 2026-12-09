@@ -300,6 +300,7 @@ private:
     std::set<AutomationClipId> currentAutomationSelection() const;
     void refreshClipSelection();
     void duplicateSelection();
+    void duplicateSelectedNotes();
     void refreshNoteSelection();
     void quantizeNotes();
     void deleteSelectedNotes();

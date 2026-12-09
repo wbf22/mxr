@@ -1,5 +1,4 @@
 - look for memory leaks or other issues that could lag long sessions
-- auto snap to beat lines instead of half beat lines
 - shift+d duplicates notes in midi editor
 - volume on midi notes
 - close open plugins when closing a project

@@ -3690,7 +3690,57 @@ void App::endTimelineSelect() {
     dragMode_ = DragMode::None;
 }
 
+// Copies the selected notes into the bar after the last selected note's bar,
+// keeping the first note's offset into its bar. Note starts are clip-relative,
+// so bars are looked up on the timeline. The clip grows to the end of the bar
+// holding the last copy when the copies would run past it.
+void App::duplicateSelectedNotes() {
+    const Clip* clip = project_.findClip(pianoTrack_, pianoClip_);
+    if (!clip) return;
+
+    double firstStart = std::numeric_limits<double>::max();
+    double lastStart = std::numeric_limits<double>::lowest();
+    for (const MidiNote& note : clip->notes) {
+        if (!selectedNotes_.count(note.id)) continue;
+        firstStart = std::min(firstStart, note.startBeats);
+        lastStart = std::max(lastStart, note.startBeats);
+    }
+    if (firstStart > lastStart) return;
+
+    const double origin = clip->startBeats;
+    const double firstBar = project_.barRangeAt(origin + firstStart, 1).startBeats;
+    const double nextBar = project_.barRangeAt(origin + lastStart, 1).endBeats;
+    const double shift = nextBar - firstBar;
+    if (shift <= 0.0) return;
+
+    Clip updated = *clip;
+    std::set<std::uint64_t> newIds;
+    double copiesEnd = 0.0;
+    for (const MidiNote& note : clip->notes) {
+        if (!selectedNotes_.count(note.id)) continue;
+        MidiNote copy = note;
+        copy.id = project_.allocId();
+        copy.startBeats += shift;
+        copiesEnd = std::max(copiesEnd, copy.startBeats + copy.lengthBeats);
+        newIds.insert(copy.id);
+        updated.notes.push_back(copy);
+    }
+    if (copiesEnd > updated.lengthBeats + 1e-9) {
+        const double endBar = project_.barRangeAt(origin + copiesEnd - 1e-6, 1).endBeats;
+        updated.lengthBeats = std::max(copiesEnd, endBar - origin);
+    }
+
+    selectedNotes_ = std::move(newIds);
+    undo_.perform(std::make_unique<SetClipCommand>(pianoTrack_, std::move(updated),
+                                                   "Duplicate notes"));
+    refreshNoteSelection();
+}
+
 void App::duplicateSelection() {
+    if (pianoClip_ != 0 && !selectedNotes_.empty()) {
+        duplicateSelectedNotes();
+        return;
+    }
     const std::set<ClipId> clipIds = currentClipSelection();
     const std::set<AutomationClipId> autoIds = selectedAutoClips_;
     if (clipIds.empty() && autoIds.empty()) return;
