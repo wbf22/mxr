@@ -137,6 +137,9 @@ private:
 
     double beatToX(double beats) const;
     double xToBeat(double x) const;
+    // Snap grid (beats) for the current zoom and tempo at `beats`.
+    double gridBeatsAt(double beats) const;
+    double snap(double beats) const;
     void applyTempoFromUi();
     void syncTempoControl();
 
@@ -266,7 +269,7 @@ private:
     void browseExportPath();
     void runExport();
     void stepExportFrame();
-    static std::string defaultExportPath();
+    std::string defaultExportPath() const;
 
     void openPianoRoll(TrackId track_id, ClipId clip_id);
     void closePianoRoll();
@@ -522,6 +525,7 @@ private:
     Rml::Element* exportModal_ = nullptr;
     Rml::Element* exportProgressFill_ = nullptr;
     std::string exportPath_;
+    std::string exportPathProject_;  // projectPath_ that exportPath_ was chosen under
     std::unique_ptr<ExportSession> exportSession_;
     bool exporting_ = false;
     // Directory last saved to / opened from; Ctrl+S reuses it without prompting.

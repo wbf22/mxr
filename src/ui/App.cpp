@@ -94,9 +94,10 @@ double nowSeconds() {
 }
 
 constexpr double kSnapBeats = 0.25;
-// Timeline drag grid: half of the ruler's beat lines (an eighth note), which
-// the ruler draws at every quarter-note beat whatever the time signature.
-constexpr double kGridBeats = 0.5;
+// Zoom-dependent timeline grid: the finest of these (in quarter-note beats,
+// then one bar) whose on-screen width is at least kMinGridDp.
+constexpr double kGridDivisions[] = {0.25, 0.5, 1.0};
+constexpr double kMinGridDp = 24.0;
 // Smallest length an unsnapped (Alt) edge drag can shrink a clip or note to.
 constexpr double kMinFreeBeats = 1.0 / 64.0;
 
@@ -227,10 +228,6 @@ Rml::String formatTime(double seconds) {
     char buffer[32];
     std::snprintf(buffer, sizeof(buffer), "%d:%02d", total / 60, total % 60);
     return buffer;
-}
-
-double snap(double beats) {
-    return std::round(beats / kGridBeats) * kGridBeats;
 }
 
 // Fine 1/16 snap for things placed at the playhead (recording start, paste,
@@ -637,6 +634,7 @@ bool App::init() {
     refreshAudioDevices();
 
     exportPath_ = defaultExportPath();
+    exportPathProject_ = projectPath_;
     lastPlaying_ = project_.transport().playing.load();
     return true;
 }
@@ -1117,6 +1115,39 @@ double App::beatToX(double beats) const {
 
 double App::xToBeat(double x) const {
     return beatsAtTime(project_.tempoChanges(), x / pixelsPerSecond_);
+}
+
+double App::gridBeatsAt(double beats) const {
+    const double tempo = project_.tempoAt(std::max(0.0, beats));
+    const double scale = uiScale_ > 0.0 ? uiScale_ : 1.0;
+    const double dpPerBeat = tempo > 0.0 ? pixelsPerSecond_ / scale * 60.0 / tempo : 0.0;
+    for (double division : kGridDivisions) {
+        if (division * dpPerBeat >= kMinGridDp) return division;
+    }
+    const TimeSignature ts = project_.timeSignatureAt(std::max(0.0, beats));
+    const double bar = ts.denominator > 0
+                           ? static_cast<double>(ts.numerator) * 4.0 / ts.denominator
+                           : 4.0;
+    return bar > 0.0 ? bar : 4.0;
+}
+
+// Grid lines are counted from the current time signature's start so bars
+// after an odd-length bar still land on bar lines.
+double App::snap(double beats) const {
+    const double clamped = std::max(0.0, beats);
+    const double grid = gridBeatsAt(clamped);
+    const auto& sigs = project_.timeSignatures();
+    double origin = 0.0;
+    double next = std::numeric_limits<double>::infinity();
+    for (std::size_t i = 0; i < sigs.size(); ++i) {
+        if (sigs[i].positionBeats <= clamped + 1e-9) {
+            origin = std::max(0.0, sigs[i].positionBeats);
+            next = i + 1 < sigs.size() ? sigs[i + 1].positionBeats
+                                       : std::numeric_limits<double>::infinity();
+        }
+    }
+    const double snapped = origin + std::round((clamped - origin) / grid) * grid;
+    return std::min(snapped, next);
 }
 
 void App::applyTempoFromUi() {
@@ -2356,7 +2387,7 @@ void App::updateClipResize(float mouse_x, bool snapToGrid) {
     const double laneLeft = clipResizeLane_ ? clipResizeLane_->GetAbsoluteLeft() : 0.0;
     const double rawBeat = xToBeat(mouse_x - laneLeft);
     const double mouseBeat = snapToGrid ? snap(rawBeat) : rawBeat;
-    const double minLength = snapToGrid ? kGridBeats : kMinFreeBeats;
+    const double minLength = snapToGrid ? gridBeatsAt(rawBeat) : kMinFreeBeats;
     const Clip& original = clipResizeOriginal_;
     const double originalEnd = original.startBeats + original.lengthBeats;
 
@@ -2610,15 +2641,61 @@ void App::closePianoRoll() {
     selectedNotes_.clear();
 }
 
-std::string App::defaultExportPath() {
-    if (const char* home = std::getenv("HOME"); home && *home) {
-        return std::string(home) + "/mxr-export.wav";
+namespace {
+
+// The user's desktop folder: XDG_DESKTOP_DIR from user-dirs.dirs on Linux
+// (it is localized/relocatable), else ~/Desktop, else home.
+std::filesystem::path desktopDirectory() {
+    namespace fs = std::filesystem;
+    const char* home = std::getenv("HOME");
+    if (!home || !*home) return {};
+    const fs::path homePath(home);
+#if !defined(__APPLE__)
+    const char* xdgConfig = std::getenv("XDG_CONFIG_HOME");
+    const fs::path config =
+        (xdgConfig && *xdgConfig) ? fs::path(xdgConfig) : homePath / ".config";
+    std::ifstream dirs(config / "user-dirs.dirs");
+    std::string line;
+    const std::string key = "XDG_DESKTOP_DIR=";
+    while (std::getline(dirs, line)) {
+        if (line.rfind(key, 0) != 0) continue;
+        std::string value = line.substr(key.size());
+        if (value.size() >= 2 && value.front() == '"' && value.back() == '"') {
+            value = value.substr(1, value.size() - 2);
+        }
+        if (value.rfind("$HOME", 0) == 0) value = homePath.string() + value.substr(5);
+        std::error_code ec;
+        if (!value.empty() && fs::is_directory(value, ec)) return value;
+        break;
     }
-    return "mxr-export.wav";
+#endif
+    std::error_code ec;
+    if (fs::is_directory(homePath / "Desktop", ec)) return homePath / "Desktop";
+    return homePath;
+}
+
+} // namespace
+
+std::string App::defaultExportPath() const {
+    namespace fs = std::filesystem;
+    if (!projectPath_.empty()) {
+        const fs::path folder(projectPath_);
+        std::string name = folder.filename().string();
+        if (name.empty()) name = folder.parent_path().filename().string();
+        if (name.empty()) name = "mxr-export";
+        return (folder / (name + ".wav")).string();
+    }
+    return (desktopDirectory() / "mxr-export.wav").string();
 }
 
 void App::openExportDialog() {
     if (!exportDialog_) return;
+    // A path the user picked sticks for this project; saving to (or opening) a
+    // different folder moves the default along with it.
+    if (exportPathProject_ != projectPath_) {
+        exportPath_ = defaultExportPath();
+        exportPathProject_ = projectPath_;
+    }
     if (Rml::ElementFormControl* path =
             rmlui_dynamic_cast<Rml::ElementFormControl*>(document_->GetElementById("ex-path"))) {
         path->SetValue(exportPath_);
@@ -5595,7 +5672,7 @@ void App::updateAutomationResize(float mouse_x, bool snapToGrid) {
     const double origin = row->GetAbsoluteLeft();
     const double raw_beat = xToBeat(mouse_x - origin);
     const double mouse_beat = snapToGrid ? snap(raw_beat) : raw_beat;
-    const double minLength = snapToGrid ? kGridBeats : kMinFreeBeats;
+    const double minLength = snapToGrid ? gridBeatsAt(raw_beat) : kMinFreeBeats;
     const double originalEnd = autoResizeOriginal_.startBeats + autoResizeOriginal_.lengthBeats;
 
     autoResizePending_ = autoResizeOriginal_;
