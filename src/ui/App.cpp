@@ -153,6 +153,24 @@ std::string px(double value) {
     return std::to_string(static_cast<int>(value)) + "px";
 }
 
+// Piano-roll note fill: the note colour faded toward the grid background as
+// velocity drops, so quiet notes read dimmer. Set inline, so it overrides the
+// stylesheet's fill (the border still comes from .pr-note / .selected).
+void shadeNote(Rml::Element* element, float velocity, bool selected) {
+    struct Rgb { float r, g, b; };
+    constexpr Rgb kGrid{0x14, 0x16, 0x1e};
+    constexpr Rgb kNote{0x4a, 0x68, 0xc8};
+    constexpr Rgb kSelected{0xff, 0xd1, 0x66};
+    const Rgb& full = selected ? kSelected : kNote;
+    const float t = 0.25f + 0.75f * std::clamp(velocity, 0.0f, 1.0f);
+    auto mix = [t](float a, float b) {
+        return std::to_string(static_cast<int>(std::lround(a + (b - a) * t)));
+    };
+    element->SetProperty("background-color", "rgb(" + mix(kGrid.r, full.r) + "," +
+                                                 mix(kGrid.g, full.g) + "," +
+                                                 mix(kGrid.b, full.b) + ")");
+}
+
 std::string pct(double value) {
     char buffer[32];
     std::snprintf(buffer, sizeof(buffer), "%.3f%%", value);
@@ -2883,6 +2901,7 @@ void App::buildPianoRoll() {
         element->SetProperty("top", px((kPrHighNote - note.pitch) * prRowHeight_));
         element->SetProperty("width", px(note.lengthBeats * prPixelsPerBeat_));
         element->SetProperty("height", px(prRowHeight_ - 1.0));
+        shadeNote(element.get(), note.velocity, selectedNotes_.count(note.id) > 0);
         element->AddEventListener("mousedown", this);
         prNoteElements_[note.id] = element.get();
         prNoteSpans_[note.id] = {note.startBeats, note.lengthBeats};
@@ -2943,6 +2962,7 @@ void App::refreshNoteSelection() {
         const bool selected = selectedNotes_.count(note.id) > 0;
         if (it->second->IsClassSet("selected") != selected) {
             it->second->SetClass("selected", selected);
+            shadeNote(it->second, note.velocity, selected);
         }
     }
 }
@@ -2957,14 +2977,132 @@ void App::updateNoteElement(std::uint64_t note_id, const MidiNote& note) {
 }
 
 void App::deleteSelectedNotes() {
-    if (selectedNotes_.empty() || pianoClip_ == 0) return;
+    const std::set<std::uint64_t> notes = selectedNotes_;
+    deleteNotes(notes);
+}
+
+void App::deleteNotes(const std::set<std::uint64_t>& notes) {
+    if (notes.empty() || pianoClip_ == 0) return;
     auto compound = std::make_unique<CompoundCommand>("Remove notes");
-    for (std::uint64_t noteId : selectedNotes_) {
+    for (std::uint64_t noteId : notes) {
         compound->add(std::make_unique<RemoveMidiNoteCommand>(pianoTrack_, pianoClip_, noteId,
                                                               "Remove note"));
     }
     undo_.perform(std::move(compound));
-    selectedNotes_.clear();
+    for (std::uint64_t noteId : notes) selectedNotes_.erase(noteId);
+}
+
+namespace {
+
+constexpr float kMinNoteVelocity = 1.0f / 127.0f;
+
+Rml::String velocityText(float velocity) {
+    return "Velocity " + std::to_string(static_cast<int>(std::lround(velocity * 127.0f)));
+}
+
+} // namespace
+
+// The menu acts on contextNotes_: the selection when the clicked note is part
+// of it, otherwise just the clicked note. The slider starts at the earliest
+// note's velocity and shifts every note by the same amount.
+void App::showNoteContextMenu(float x, float y) {
+    const Clip* clip = project_.findClip(pianoTrack_, pianoClip_);
+    if (!clip) return;
+    const MidiNote* first = nullptr;
+    for (const MidiNote& note : clip->notes) {
+        if (!contextNotes_.count(note.id)) continue;
+        if (!first || note.startBeats < first->startBeats ||
+            (note.startBeats == first->startBeats && note.pitch < first->pitch)) {
+            first = &note;
+        }
+    }
+    if (!first) return;
+
+    const bool multi = contextNotes_.size() > 1;
+    showContextMenu(x, y, {{"ctx:removenote", multi ? "Remove notes" : "Remove note"}});
+
+    velocityBase_ = std::clamp(first->velocity, kMinNoteVelocity, 1.0f);
+    velocityPending_ = velocityBase_;
+
+    Rml::ElementPtr row = document_->CreateElement("div");
+    row->SetClass("ctx-velocity", true);
+    Rml::ElementPtr label = document_->CreateElement("div");
+    label->SetClass("ctx-velocity-label", true);
+    label->SetInnerRML(velocityText(velocityBase_));
+    velocityLabel_ = label.get();
+    row->AppendChild(std::move(label));
+
+    Rml::ElementPtr slider = document_->CreateElement("div");
+    slider->SetClass("fader", true);
+    slider->SetId("ctx:velocity");
+    slider->AddEventListener("mousedown", this);
+    Rml::ElementPtr fill = document_->CreateElement("div");
+    fill->SetClass("fader-fill", true);
+    fill->SetProperty("width", pct(velocityBase_ * 100.0));
+    velocityFill_ = fill.get();
+    slider->AppendChild(std::move(fill));
+    row->AppendChild(std::move(slider));
+
+    contextMenu_->InsertBefore(std::move(row), contextMenu_->GetFirstChild());
+}
+
+void App::beginNoteVelocityDrag(float mouse_x) {
+    const Clip* clip = project_.findClip(pianoTrack_, pianoClip_);
+    if (!clip || !velocityFill_ || contextNotes_.empty()) return;
+    velocityOriginal_.clear();
+    for (const MidiNote& note : clip->notes) {
+        if (contextNotes_.count(note.id)) velocityOriginal_[note.id] = note.velocity;
+    }
+    if (velocityOriginal_.empty()) return;
+    dragMode_ = DragMode::NoteVelocity;
+    updateNoteVelocityDrag(mouse_x);
+}
+
+void App::updateNoteVelocityDrag(float mouse_x) {
+    if (!velocityFill_) return;
+    Rml::Element* slider = velocityFill_->GetParentNode();
+    if (!slider) return;
+    const float width = slider->GetClientWidth();
+    if (width <= 0.0f) return;
+    const float ratio =
+        std::clamp(static_cast<float>((mouse_x - slider->GetAbsoluteLeft()) / width), 0.0f, 1.0f);
+    velocityPending_ = std::max(kMinNoteVelocity, ratio);
+    velocityFill_->SetProperty("width", pct(velocityPending_ * 100.0));
+    if (velocityLabel_) velocityLabel_->SetInnerRML(velocityText(velocityPending_));
+
+    const float delta = velocityPending_ - velocityBase_;
+    for (const auto& [noteId, original] : velocityOriginal_) {
+        auto it = prNoteElements_.find(noteId);
+        if (it == prNoteElements_.end() || it->second == nullptr) continue;
+        shadeNote(it->second, std::clamp(original + delta, kMinNoteVelocity, 1.0f),
+                  selectedNotes_.count(noteId) > 0);
+    }
+}
+
+void App::endNoteVelocityDrag() {
+    if (dragMode_ != DragMode::NoteVelocity) return;
+    dragMode_ = DragMode::None;
+
+    const float delta = velocityPending_ - velocityBase_;
+    const Clip* clip = project_.findClip(pianoTrack_, pianoClip_);
+    if (clip && delta != 0.0f) {
+        auto compound = std::make_unique<CompoundCommand>(
+            velocityOriginal_.size() > 1 ? "Set note velocities" : "Set note velocity");
+        bool any = false;
+        for (const MidiNote& note : clip->notes) {
+            auto it = velocityOriginal_.find(note.id);
+            if (it == velocityOriginal_.end()) continue;
+            MidiNote updated = note;
+            updated.velocity = std::clamp(it->second + delta, kMinNoteVelocity, 1.0f);
+            if (updated.velocity == note.velocity) continue;
+            compound->add(std::make_unique<MoveMidiNoteCommand>(pianoTrack_, pianoClip_, updated,
+                                                                "Set velocity"));
+            any = true;
+        }
+        if (any) undo_.perform(std::move(compound));
+    }
+    velocityBase_ = velocityPending_;
+    velocityOriginal_.clear();
 }
 
 void App::copySelection() {
@@ -3525,6 +3663,7 @@ void App::updateBoxSelect(float mouse_x, float mouse_y) {
             if (it != prNoteElements_.end() && it->second != nullptr &&
                 it->second->IsClassSet("selected") != selected) {
                 it->second->SetClass("selected", selected);
+                shadeNote(it->second, note.velocity, selected);
             }
         }
     }
@@ -3815,6 +3954,7 @@ void App::duplicateSelection() {
 void App::showContextMenu(float x, float y,
                           const std::vector<std::pair<Rml::String, Rml::String>>& items) {
     if (!contextMenu_) return;
+    velocityFill_ = velocityLabel_ = nullptr;
     contextMenu_->SetClass("color-menu", false);
     contextMenu_->SetInnerRML("");
     for (const auto& item : items) {
@@ -3832,6 +3972,7 @@ void App::showContextMenu(float x, float y,
 
 void App::showColorMenu(float x, float y, TrackId track_id) {
     if (!contextMenu_) return;
+    velocityFill_ = velocityLabel_ = nullptr;
     contextMenu_->SetClass("color-menu", true);
     contextMenu_->SetInnerRML("");
     for (int i = 0; i < kTrackColorCount; ++i) {
@@ -6419,10 +6560,10 @@ void App::ProcessEvent(Rml::Event& event) {
                 if (colon != Rml::String::npos && id.compare(0, 4, "note") == 0) {
                     try {
                         const std::uint64_t noteId = std::stoull(id.substr(colon + 1));
-                        selectedNotes_.clear();
-                        selectedNotes_.insert(noteId);
-                        refreshNoteSelection();
-                        showContextMenu(mouse_x, mouse_y, {{"ctx:removenote", "Remove note"}});
+                        contextNotes_ = selectedNotes_.count(noteId)
+                                            ? selectedNotes_
+                                            : std::set<std::uint64_t>{noteId};
+                        showNoteContextMenu(mouse_x, mouse_y);
                     } catch (...) {
                     }
                 }
@@ -6431,6 +6572,11 @@ void App::ProcessEvent(Rml::Event& event) {
             return;
         }
         if (id.rfind("ctx:", 0) != 0) hideContextMenu();
+        if (id == "ctx:velocity") {
+            beginNoteVelocityDrag(mouse_x);
+            event.StopPropagation();
+            return;
+        }
         if (id == "timeline-thumb") {
             beginTimelineScrollDrag(mouse_x);
             event.StopPropagation();
@@ -6680,6 +6826,9 @@ void App::ProcessEvent(Rml::Event& event) {
         } else if (dragMode_ == DragMode::TimelineScroll) {
             updateTimelineScrollDrag(move_x);
             event.StopPropagation();
+        } else if (dragMode_ == DragMode::NoteVelocity) {
+            updateNoteVelocityDrag(move_x);
+            event.StopPropagation();
         } else if (dragMode_ == DragMode::ClipResizeLeft || dragMode_ == DragMode::ClipResizeRight) {
             updateClipResize(move_x, !move_alt);
         } else if (dragMode_ == DragMode::AutoResizeLeft ||
@@ -6715,6 +6864,11 @@ void App::ProcessEvent(Rml::Event& event) {
         }
     } else if (type == "mouseup") {
         releaseKeyboardDrag();
+        if (dragMode_ == DragMode::NoteVelocity) {
+            endNoteVelocityDrag();
+            event.StopPropagation();
+            return;
+        }
         if (dragMode_ == DragMode::MidiMove || dragMode_ == DragMode::MidiResizeLeft ||
             dragMode_ == DragMode::MidiResizeRight) {
             endNoteDrag();
@@ -6782,7 +6936,9 @@ void App::ProcessEvent(Rml::Event& event) {
             return;
         }
         if (id == "ctx:removenote") {
-            deleteSelectedNotes();
+            const std::set<std::uint64_t> notes = contextNotes_;
+            deleteNotes(notes);
+            contextNotes_.clear();
             hideContextMenu();
             event.StopPropagation();
             return;

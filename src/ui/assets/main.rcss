@@ -705,6 +705,21 @@ button.primary:hover {
 	color: #ffffff;
 }
 
+.ctx-velocity {
+	padding: 5dp 12dp 7dp;
+}
+
+.ctx-velocity-label {
+	font-size: 12dp;
+	color: #dfe3f0;
+	margin-bottom: 4dp;
+}
+
+.ctx-velocity .fader {
+	display: block;
+	width: 160dp;
+}
+
 #context-menu.color-menu {
 	min-width: 0;
 	width: auto;

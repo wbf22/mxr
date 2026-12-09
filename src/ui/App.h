@@ -83,7 +83,8 @@ private:
         TimelineScroll,
         WindowMove,
         Loop,
-        EditorSeek
+        EditorSeek,
+        NoteVelocity
     };
     enum class SlotMode { None, Source, Plugins };
 
@@ -304,6 +305,11 @@ private:
     void refreshNoteSelection();
     void quantizeNotes();
     void deleteSelectedNotes();
+    void deleteNotes(const std::set<std::uint64_t>& notes);
+    void showNoteContextMenu(float x, float y);
+    void beginNoteVelocityDrag(float mouse_x);
+    void updateNoteVelocityDrag(float mouse_x);
+    void endNoteVelocityDrag();
     void copySelection();
     void pasteClipboard();
     // Returns false if the save was cancelled or failed.
@@ -408,6 +414,13 @@ private:
     bool cursorNoteResize_ = false;
 
     std::set<std::uint64_t> selectedNotes_;
+    // Notes the open note context menu acts on, and its velocity slider state.
+    std::set<std::uint64_t> contextNotes_;
+    std::map<std::uint64_t, float> velocityOriginal_;
+    float velocityBase_ = 1.0f;
+    float velocityPending_ = 1.0f;
+    Rml::Element* velocityFill_ = nullptr;
+    Rml::Element* velocityLabel_ = nullptr;
 
     std::map<std::uint64_t, MidiNote> dragNotesOriginal_;
     std::map<std::uint64_t, MidiNote> dragNotesPending_;
